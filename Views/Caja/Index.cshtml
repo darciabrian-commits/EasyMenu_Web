@@ -211,7 +211,7 @@
 
                 const codigoCorto = detallePedido.querySelector("h2.card-title").textContent.trim();
                 await abrirPedido(codigoCorto, true);
-                mostrarMensaje("Reembolso realizado correctamente. El pedido quedó cancelado.", "success");
+                mostrarMensaje("Reembolso realizado correctamente.", "success");
             } catch {
                 mostrarMensaje("No fue posible conectar con el servidor. Inténtalo nuevamente.");
             } finally {

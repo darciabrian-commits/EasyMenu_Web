@@ -29,10 +29,10 @@ public sealed class ReservaPresentacionViewModel
     public required TimeOnly HoraReserva { get; init; }
     public required int CantidadPersonas { get; init; }
     public required int MesaId { get; init; }
-    public required int NumeroMesa { get; init; }
+    public int? NumeroMesa { get; init; }
     public required string Estado { get; init; }
     public string? Observaciones { get; init; }
-    public required DateTimeOffset FechaCreacion { get; init; }
+    public required DateTime FechaCreacion { get; init; }
 }
 
 public sealed class ReservaFormularioViewModel

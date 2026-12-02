@@ -112,6 +112,12 @@ public sealed class ReservasController(ReservasApiClient reservasApiClient) : Co
         }
 
         var reserva = resultado.Value!;
+        if (reserva.Estado == "ATENDIDA")
+        {
+            TempData["MensajeError"] = "Una reserva atendida no se puede editar.";
+            return RedirectToAction(nameof(Index));
+        }
+
         var modelo = new ReservaFormularioViewModel
         {
             NombreCliente = reserva.NombreCliente,
@@ -148,6 +154,21 @@ public sealed class ReservasController(ReservasApiClient reservasApiClient) : Co
             return View(modelo);
         }
 
+        var reservaActual = await reservasApiClient.ObtenerReservaAsync(id, cancellationToken);
+        if (!reservaActual.IsSuccess)
+        {
+            ModelState.AddModelError(
+                string.Empty,
+                reservaActual.Mensaje ?? "No fue posible consultar la reserva.");
+            return View(modelo);
+        }
+
+        if (reservaActual.Value!.Estado == "ATENDIDA")
+        {
+            TempData["MensajeError"] = "Una reserva atendida no se puede editar.";
+            return RedirectToAction(nameof(Index));
+        }
+
         var resultado = await reservasApiClient.ActualizarReservaAsync(id, CrearDtoUpdate(modelo), cancellationToken);
         if (!resultado.IsSuccess)
         {
@@ -163,9 +184,9 @@ public sealed class ReservasController(ReservasApiClient reservasApiClient) : Co
     [ValidateAntiForgeryToken]
     [RequireRole("ADMINISTRADOR", "CAJERO")]
     public Task<IActionResult> CambiarEstado(int id, string estado, CancellationToken cancellationToken) =>
-        estado == "CONFIRMADA"
-            ? ActualizarEstadoAsync(id, "CONFIRMADA", cancellationToken)
-            : Task.FromResult<IActionResult>(Forbid());
+        estado is "PENDIENTE" or "CONFIRMADA"
+            ? ActualizarEstadoAsync(id, estado, cancellationToken)
+            : Task.FromResult<IActionResult>(BadRequest());
 
     [HttpPost]
     [ValidateAntiForgeryToken]
@@ -197,9 +218,23 @@ public sealed class ReservasController(ReservasApiClient reservasApiClient) : Co
             return RedirectToAction(nameof(Index));
         }
 
-        if (reservaActual.Value!.Estado == "CANCELADA" && estado == "ATENDIDA")
+        var estadoActual = reservaActual.Value!.Estado;
+        var transicionPermitida = estado switch
         {
-            TempData["MensajeError"] = "Una reserva cancelada no puede marcarse como atendida.";
+            "CONFIRMADA" => estadoActual is "PENDIENTE" or "CANCELADA",
+            "PENDIENTE" => estadoActual == "CANCELADA",
+            "CANCELADA" => estadoActual is "PENDIENTE" or "CONFIRMADA",
+            "ATENDIDA" => estadoActual is "PENDIENTE" or "CONFIRMADA",
+            _ => false
+        };
+
+        if (!transicionPermitida)
+        {
+            TempData["MensajeError"] = estadoActual == "ATENDIDA"
+                ? "Una reserva atendida es un estado final y no se puede modificar."
+                : estadoActual == "CANCELADA" && estado == "ATENDIDA"
+                    ? "Una reserva cancelada no puede marcarse como atendida."
+                    : "El estado solicitado no es válido para la reserva actual.";
             return RedirectToAction(nameof(Index));
         }
 
@@ -241,9 +276,10 @@ public sealed class ReservasController(ReservasApiClient reservasApiClient) : Co
             return;
         }
 
-        var ahora = DateTime.Now;
-        var hoy = DateOnly.FromDateTime(ahora);
-        if (fecha < hoy || (fecha == hoy && hora <= TimeOnly.FromDateTime(ahora)))
+        var zonaElSalvador = TimeZoneInfo.FindSystemTimeZoneById("America/El_Salvador");
+        var ahoraElSalvador = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zonaElSalvador);
+        var hoy = DateOnly.FromDateTime(ahoraElSalvador.DateTime);
+        if (fecha < hoy || (fecha == hoy && hora <= TimeOnly.FromDateTime(ahoraElSalvador.DateTime)))
         {
             ModelState.AddModelError(
                 nameof(modelo.FechaReserva),
@@ -274,7 +310,7 @@ public sealed class ReservasController(ReservasApiClient reservasApiClient) : Co
     private static ReservaCreate CrearDtoCreate(ReservaFormularioViewModel modelo) => new()
     {
         NombreCliente = modelo.NombreCliente!.Trim(),
-        Telefono = modelo.Telefono?.Trim() ?? string.Empty,
+        Telefono = NormalizarTelefono(modelo.Telefono),
         FechaReserva = modelo.FechaReserva!.Value,
         HoraReserva = modelo.HoraReserva!.Value,
         CantidadPersonas = modelo.CantidadPersonas!.Value,
@@ -285,7 +321,7 @@ public sealed class ReservasController(ReservasApiClient reservasApiClient) : Co
     private static ReservaUpdate CrearDtoUpdate(ReservaFormularioViewModel modelo) => new()
     {
         NombreCliente = modelo.NombreCliente!.Trim(),
-        Telefono = modelo.Telefono?.Trim() ?? string.Empty,
+        Telefono = NormalizarTelefono(modelo.Telefono),
         FechaReserva = modelo.FechaReserva!.Value,
         HoraReserva = modelo.HoraReserva!.Value,
         CantidadPersonas = modelo.CantidadPersonas!.Value,
@@ -306,9 +342,15 @@ public sealed class ReservasController(ReservasApiClient reservasApiClient) : Co
         MesaId = reserva.MesaId,
         NumeroMesa = reserva.NumeroMesa,
         Estado = reserva.Estado,
-        Observaciones = reserva.Observaciones,
+        Observaciones = mostrarDatosCliente ? reserva.Observaciones : null,
         FechaCreacion = reserva.FechaCreacion
     };
+
+    private static string? NormalizarTelefono(string? telefono)
+    {
+        var normalizado = telefono?.Trim();
+        return string.IsNullOrEmpty(normalizado) ? null : normalizado;
+    }
 
     private bool PuedeGestionar() =>
         HttpContext.Session.GetString("Rol") is "ADMINISTRADOR" or "CAJERO";

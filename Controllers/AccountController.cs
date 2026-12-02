@@ -35,6 +35,12 @@ public sealed class AccountController(EasyMenuApiClient apiClient) : Controller
             ModelState.AddModelError(string.Empty, "El servidor de autenticación reportó un error. Inténtalo nuevamente.");
             return View(model);
         }
+        catch (HttpRequestException excepcion) when (
+            excepcion.StatusCode == System.Net.HttpStatusCode.TooManyRequests)
+        {
+            ModelState.AddModelError(string.Empty, "Se alcanzó el límite de intentos. Espera un momento antes de volver a intentarlo.");
+            return View(model);
+        }
         catch (HttpRequestException)
         {
             ModelState.AddModelError(string.Empty, "No fue posible completar el inicio de sesión. Inténtalo nuevamente.");

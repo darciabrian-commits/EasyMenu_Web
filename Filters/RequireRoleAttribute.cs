@@ -1,5 +1,6 @@
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Filters;
+using System.Text.Json;
 
 namespace EasyMenu.Web.Filters;
 
@@ -21,7 +22,8 @@ public sealed class RequireRoleAttribute(params string[] rolesPermitidos) : Acti
 
         if (string.IsNullOrWhiteSpace(token)
             || string.IsNullOrWhiteSpace(rol)
-            || !RolesReconocidos.Contains(rol))
+            || !RolesReconocidos.Contains(rol)
+            || TokenExpirado(token))
         {
             sesion.Clear();
             context.Result = new RedirectToActionResult("Login", "Account", null);
@@ -31,6 +33,37 @@ public sealed class RequireRoleAttribute(params string[] rolesPermitidos) : Acti
         if (!rolesPermitidos.Contains(rol, StringComparer.Ordinal))
         {
             context.Result = new StatusCodeResult(StatusCodes.Status403Forbidden);
+        }
+    }
+
+    private static bool TokenExpirado(string token)
+    {
+        var partes = token.Split('.');
+        if (partes.Length != 3)
+        {
+            return false;
+        }
+
+        try
+        {
+            var carga = partes[1].Replace('-', '+').Replace('_', '/');
+            carga = carga.PadRight(carga.Length + (4 - carga.Length % 4) % 4, '=');
+            using var documento = JsonDocument.Parse(Convert.FromBase64String(carga));
+            if (!documento.RootElement.TryGetProperty("exp", out var expira)
+                || !expira.TryGetInt64(out var segundosExpiracion))
+            {
+                return false;
+            }
+
+            return segundosExpiracion <= DateTimeOffset.UtcNow.ToUnixTimeSeconds();
+        }
+        catch (FormatException)
+        {
+            return true;
+        }
+        catch (JsonException)
+        {
+            return true;
         }
     }
 }

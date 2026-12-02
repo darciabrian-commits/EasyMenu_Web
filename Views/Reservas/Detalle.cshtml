@@ -29,15 +29,18 @@ else if (Model.Reserva is { } reserva)
                 <dt class="col-sm-4">Hora</dt>
                 <dd class="col-sm-8">@reserva.HoraReserva.ToString("HH:mm")</dd>
                 <dt class="col-sm-4">Mesa</dt>
-                <dd class="col-sm-8">Mesa @reserva.NumeroMesa</dd>
+                <dd class="col-sm-8">Mesa @(reserva.NumeroMesa?.ToString() ?? "—")</dd>
                 <dt class="col-sm-4">Cantidad de personas</dt>
                 <dd class="col-sm-8">@reserva.CantidadPersonas</dd>
                 <dt class="col-sm-4">Estado</dt>
                 <dd class="col-sm-8">@reserva.Estado</dd>
-                <dt class="col-sm-4">Observaciones operativas</dt>
-                <dd class="col-sm-8">@(string.IsNullOrWhiteSpace(reserva.Observaciones) ? "Sin observaciones" : reserva.Observaciones)</dd>
+                @if (Model.MostrarDatosCliente)
+                {
+                    <dt class="col-sm-4">Observaciones</dt>
+                    <dd class="col-sm-8">@(string.IsNullOrWhiteSpace(reserva.Observaciones) ? "Sin observaciones" : reserva.Observaciones)</dd>
+                }
             </dl>
-            @if (Model.PuedeGestionar)
+            @if (Model.PuedeGestionar && reserva.Estado != "ATENDIDA")
             {
                 <a class="btn btn-outline-primary mt-3"
                    asp-controller="Reservas" asp-action="Editar" asp-route-id="@reserva.Id">Editar</a>

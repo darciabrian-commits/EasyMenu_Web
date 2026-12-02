@@ -44,6 +44,7 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
 
             await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
             using var documento = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+
             if (!IntentarObtenerPedidos(documento.RootElement, out var pedidos))
             {
                 return PartialView("_PedidosPorCobrar", new PedidosPorCobrarViewModel
@@ -81,7 +82,9 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
     }
 
     [HttpGet]
-    public async Task<IActionResult> Pedido(string codigoCorto, CancellationToken cancellationToken)
+    public async Task<IActionResult> Pedido(
+        string codigoCorto,
+        CancellationToken cancellationToken)
     {
         if (string.IsNullOrWhiteSpace(codigoCorto))
         {
@@ -99,8 +102,8 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
 
         try
         {
-            using var response = await apiClient.ObtenerPedidoPorCodigoAsync(
-                codigoCorto.Trim(),
+            var codigoBuscado = codigoCorto.Trim();
+            using var response = await apiClient.ObtenerPedidosAsync(
                 token,
                 cancellationToken);
 
@@ -113,14 +116,73 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
             {
                 return PartialView("_Pedido", new PedidoCajaViewModel
                 {
-                    Mensaje = await LeerMensajeErrorAsync(response, cancellationToken)
+                    Mensaje = await LeerMensajeErrorAsync(
+                        response,
+                        cancellationToken)
                 });
             }
 
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            using var documento = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-            var pedido = ConvertirPedido(documento.RootElement);
-            var resultadoPago = await ObtenerPagoAsync(pedido.Id, token, cancellationToken);
+            await using var stream = await response.Content.ReadAsStreamAsync(
+                cancellationToken);
+
+            using var documento = await JsonDocument.ParseAsync(
+                stream,
+                cancellationToken: cancellationToken);
+
+            if (!IntentarObtenerPedidos(documento.RootElement, out var pedidos))
+            {
+                return PartialView("_Pedido", new PedidoCajaViewModel
+                {
+                    Mensaje = "La respuesta de pedidos no tiene un formato válido."
+                });
+            }
+
+            var coincidencias = pedidos
+                .Select(ConvertirPedido)
+                .Where(pedido => string.Equals(
+                    pedido.CodigoCorto,
+                    codigoBuscado,
+                    StringComparison.OrdinalIgnoreCase))
+                .ToList();
+
+            if (coincidencias.Count == 0)
+            {
+                return PartialView("_Pedido", new PedidoCajaViewModel
+                {
+                    Mensaje = "No se encontró un pedido con ese código."
+                });
+            }
+
+            if (coincidencias.Count > 1)
+            {
+                return PartialView("_Pedido", new PedidoCajaViewModel
+                {
+                    Mensaje = "El código coincide con más de un pedido. No se puede cobrar hasta verificarlo."
+                });
+            }
+
+            var pedido = coincidencias[0];
+
+            // El cobro requiere un identificador interno válido.
+            if (!long.TryParse(
+                    pedido.Id,
+                    NumberStyles.None,
+                    CultureInfo.InvariantCulture,
+                    out var id)
+                || id <= 0)
+            {
+                return PartialView("_Pedido", new PedidoCajaViewModel
+                {
+                    Mensaje = "No se pudo obtener el identificador interno del pedido para cobrarlo."
+                });
+            }
+
+            var pedidoId = id.ToString(CultureInfo.InvariantCulture);
+            var resultadoPago = await ObtenerPagoAsync(
+                pedidoId,
+                token,
+                cancellationToken);
+
             if (resultadoPago.SinAutorizacion)
             {
                 return IrAlLogin();
@@ -128,14 +190,20 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
 
             return PartialView("_Pedido", new PedidoCajaViewModel
             {
-                Id = pedido.Id,
+                Id = pedidoId,
                 CodigoCorto = pedido.CodigoCorto,
                 ClienteOMesa = pedido.ClienteOMesa,
                 Estado = pedido.Estado,
                 Total = pedido.Total,
                 Productos = pedido.Productos,
                 Pago = resultadoPago.Pago,
-                MensajePago = resultadoPago.Mensaje
+                MensajePago = resultadoPago.Mensaje,
+                PuedeCobrar = string.Equals(
+                        pedido.Estado,
+                        "PENDIENTE_PAGO",
+                        StringComparison.OrdinalIgnoreCase)
+                    && resultadoPago.Pago is null
+                    && resultadoPago.Mensaje is null
             });
         }
         catch (HttpRequestException)
@@ -170,11 +238,30 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
         CancellationToken cancellationToken)
     {
         metodoPago = metodoPago?.ToUpperInvariant() ?? string.Empty;
+
         if (string.IsNullOrWhiteSpace(pedidoId)
             || metodoPago is not ("EFECTIVO" or "TARJETA" or "TRANSFERENCIA"))
         {
-            return BadRequest(new { mensaje = "Revisa el método de pago y el monto recibido." });
+            return BadRequest(new
+            {
+                mensaje = "Revisa el método de pago y el monto recibido."
+            });
         }
+
+        if (!long.TryParse(
+                pedidoId,
+                NumberStyles.None,
+                CultureInfo.InvariantCulture,
+                out var pedidoIdNumerico)
+            || pedidoIdNumerico <= 0)
+        {
+            return BadRequest(new
+            {
+                mensaje = "El identificador del pedido no es válido."
+            });
+        }
+
+        pedidoId = pedidoIdNumerico.ToString(CultureInfo.InvariantCulture);
 
         var token = HttpContext.Session.GetString("Token");
         if (string.IsNullOrEmpty(token))
@@ -198,21 +285,35 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
             {
                 return StatusCode((int)pedidoResponse.StatusCode, new
                 {
-                    mensaje = await LeerMensajeErrorAsync(pedidoResponse, cancellationToken)
+                    mensaje = await LeerMensajeErrorAsync(
+                        pedidoResponse,
+                        cancellationToken)
                 });
             }
 
-            await using var pedidoStream = await pedidoResponse.Content.ReadAsStreamAsync(cancellationToken);
+            await using var pedidoStream =
+                await pedidoResponse.Content.ReadAsStreamAsync(
+                    cancellationToken);
+
             using var pedidoDocumento = await JsonDocument.ParseAsync(
                 pedidoStream,
                 cancellationToken: cancellationToken);
-            var pedidoJson = BuscarObjeto(pedidoDocumento.RootElement, "pedido")
-                ?? BuscarObjeto(pedidoDocumento.RootElement, "data")
+
+            var pedidoJson = BuscarObjeto(
+                    pedidoDocumento.RootElement,
+                    "pedido")
+                ?? BuscarObjeto(
+                    pedidoDocumento.RootElement,
+                    "data")
                 ?? pedidoDocumento.RootElement;
+
             var pedido = ConvertirPedido(pedidoJson);
 
             if (string.IsNullOrWhiteSpace(pedido.Id)
-                || !string.Equals(pedido.Id, pedidoId, StringComparison.Ordinal))
+                || !string.Equals(
+                    pedido.Id,
+                    pedidoId,
+                    StringComparison.Ordinal))
             {
                 return StatusCode((int)HttpStatusCode.BadGateway, new
                 {
@@ -220,18 +321,21 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
                 });
             }
 
-            if (!string.Equals(pedido.Estado, "PENDIENTE_PAGO", StringComparison.OrdinalIgnoreCase))
-            {
-                return Conflict(new { mensaje = "El pedido ya no está pendiente de pago." });
-            }
-
             if (metodoPago == "EFECTIVO"
-                && (!montoRecibido.HasValue || montoRecibido.Value < pedido.Total))
+                && (!montoRecibido.HasValue
+                    || montoRecibido.Value < pedido.Total))
             {
-                return BadRequest(new { mensaje = "El monto recibido no puede ser menor que el total del pedido." });
+                return BadRequest(new
+                {
+                    mensaje = "El monto recibido no puede ser menor que el total del pedido."
+                });
             }
 
-            var pagoExistente = await ObtenerPagoAsync(pedidoId, token, cancellationToken);
+            var pagoExistente = await ObtenerPagoAsync(
+                pedidoId,
+                token,
+                cancellationToken);
+
             if (pagoExistente.SinAutorizacion)
             {
                 return IrAlLogin();
@@ -247,11 +351,25 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
 
             if (pagoExistente.Pago is not null)
             {
-                return Conflict(new { mensaje = "El pedido ya tiene un pago registrado." });
+                return Conflict(new
+                {
+                    mensaje = $"El pedido ya tiene un pago registrado (estado: {pagoExistente.Pago.Estado}). No vuelvas a cobrarlo."
+                });
+            }
+
+            if (!string.Equals(
+                    pedido.Estado,
+                    "PENDIENTE_PAGO",
+                    StringComparison.OrdinalIgnoreCase))
+            {
+                return Conflict(new
+                {
+                    mensaje = "El pedido ya no está pendiente de pago."
+                });
             }
 
             using var response = await apiClient.CobrarPedidoAsync(
-                pedidoId,
+                pedidoIdNumerico,
                 metodoPago,
                 metodoPago == "EFECTIVO" ? montoRecibido : null,
                 token,
@@ -266,29 +384,59 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
             {
                 return StatusCode((int)response.StatusCode, new
                 {
-                    mensaje = await LeerMensajeErrorAsync(response, cancellationToken)
+                    mensaje = await LeerMensajeErrorAsync(
+                        response,
+                        cancellationToken)
                 });
             }
 
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            using var documento = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-            var datos = BuscarObjeto(documento.RootElement, "pago")
-                ?? BuscarObjeto(documento.RootElement, "data")
+            await using var stream =
+                await response.Content.ReadAsStreamAsync(
+                    cancellationToken);
+
+            using var documento = await JsonDocument.ParseAsync(
+                stream,
+                cancellationToken: cancellationToken);
+
+            var datos = BuscarObjeto(
+                    documento.RootElement,
+                    "pago")
+                ?? BuscarObjeto(
+                    documento.RootElement,
+                    "data")
                 ?? documento.RootElement;
+
             if (BuscarObjeto(datos, "pago") is { } pagoAnidado)
             {
                 datos = pagoAnidado;
             }
 
-            var totalRespuesta = ObtenerDecimal(datos, "total", "montoTotal", "totalPedido");
-            var cambio = ObtenerDecimal(datos, "cambio");
-            var metodoRespuesta = ObtenerTexto(datos, "metodoPago", "metodo");
-            if (!totalRespuesta.HasValue || !cambio.HasValue || string.IsNullOrWhiteSpace(metodoRespuesta))
+            var totalRespuesta = ObtenerDecimal(
+                datos,
+                "total",
+                "montoTotal",
+                "totalPedido");
+
+            var cambio = ObtenerDecimal(
+                datos,
+                "cambio");
+
+            var metodoRespuesta = ObtenerTexto(
+                datos,
+                "metodoPago",
+                "metodo");
+
+            if (!totalRespuesta.HasValue
+                || !cambio.HasValue
+                || string.IsNullOrWhiteSpace(metodoRespuesta))
             {
-                throw new JsonException("La respuesta del pago no contiene los datos requeridos.");
+                throw new JsonException(
+                    "La respuesta del pago no contiene los datos requeridos.");
             }
 
-            var montoRespuesta = ObtenerDecimal(datos, "montoRecibido");
+            var montoRespuesta = ObtenerDecimal(
+                datos,
+                "montoRecibido");
 
             return PartialView("_Comprobante", new ComprobanteCajaViewModel
             {
@@ -328,12 +476,18 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
         string motivo,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(pagoId) || string.IsNullOrWhiteSpace(motivo))
+        if (string.IsNullOrWhiteSpace(pagoId)
+            || string.IsNullOrWhiteSpace(motivo)
+            || motivo.Trim().Length > 255)
         {
-            return BadRequest(new { mensaje = "Escribe el motivo del reembolso." });
+            return BadRequest(new
+            {
+                mensaje = "Escribe un motivo de reembolso válido de hasta 255 caracteres."
+            });
         }
 
         var token = HttpContext.Session.GetString("Token");
+
         if (string.IsNullOrEmpty(token))
         {
             return IrAlLogin();
@@ -356,11 +510,16 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
             {
                 return StatusCode((int)response.StatusCode, new
                 {
-                    mensaje = await LeerMensajeErrorAsync(response, cancellationToken)
+                    mensaje = await LeerMensajeErrorAsync(
+                        response,
+                        cancellationToken)
                 });
             }
 
-            return Ok(new { mensaje = "Reembolso realizado correctamente." });
+            return Ok(new
+            {
+                mensaje = "Reembolso realizado correctamente."
+            });
         }
         catch (HttpRequestException)
         {
@@ -404,73 +563,139 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
             {
                 return new ResultadoPago(
                     null,
-                    await LeerMensajeErrorAsync(response, cancellationToken),
+                    await LeerMensajeErrorAsync(
+                        response,
+                        cancellationToken),
                     false);
             }
 
-            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
-            using var documento = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
-            var datos = BuscarObjeto(documento.RootElement, "pago")
-                ?? BuscarObjeto(documento.RootElement, "data")
+            await using var stream =
+                await response.Content.ReadAsStreamAsync(
+                    cancellationToken);
+
+            using var documento = await JsonDocument.ParseAsync(
+                stream,
+                cancellationToken: cancellationToken);
+
+            var datos = BuscarObjeto(
+                    documento.RootElement,
+                    "pago")
+                ?? BuscarObjeto(
+                    documento.RootElement,
+                    "data")
                 ?? documento.RootElement;
-            return new ResultadoPago(new PagoCajaViewModel
-            {
-                Id = ObtenerTexto(datos, "id", "pagoId") ?? string.Empty,
-                Estado = ObtenerTexto(datos, "estado", "estadoPago")?.ToUpperInvariant() ?? string.Empty,
-                MetodoPago = ObtenerTexto(datos, "metodoPago", "metodo") ?? string.Empty,
-                Total = ObtenerDecimal(datos, "total", "montoTotal", "totalPedido") ?? 0m,
-                MontoRecibido = ObtenerDecimal(datos, "montoRecibido"),
-                Cambio = ObtenerDecimal(datos, "cambio"),
-                MotivoReembolso = ObtenerTexto(datos, "motivoReembolso", "motivo")
-            }, null, false);
+
+            return new ResultadoPago(
+                new PagoCajaViewModel
+                {
+                    Id = ObtenerTexto(
+                        datos,
+                        "id",
+                        "pagoId") ?? string.Empty,
+
+                    Estado = ObtenerTexto(
+                        datos,
+                        "estado",
+                        "estadoPago")?.ToUpperInvariant() ?? string.Empty,
+
+                    MetodoPago = ObtenerTexto(
+                        datos,
+                        "metodoPago",
+                        "metodo") ?? string.Empty,
+
+                    Total = ObtenerDecimal(
+                        datos,
+                        "total",
+                        "montoTotal",
+                        "totalPedido") ?? 0m,
+
+                    MontoRecibido = ObtenerDecimal(
+                        datos,
+                        "montoRecibido"),
+
+                    Cambio = ObtenerDecimal(
+                        datos,
+                        "cambio"),
+
+                    MotivoReembolso = ObtenerTexto(
+                        datos,
+                        "motivoReembolso",
+                        "motivo")
+                },
+                null,
+                false);
         }
         catch (HttpRequestException)
         {
-            return new ResultadoPago(null, "No fue posible consultar el pago. Inténtalo nuevamente.", false);
+            return new ResultadoPago(
+                null,
+                "No fue posible consultar el pago. Inténtalo nuevamente.",
+                false);
         }
         catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return new ResultadoPago(null, "El servidor tardó demasiado en responder. Inténtalo nuevamente.", false);
+            return new ResultadoPago(
+                null,
+                "El servidor tardó demasiado en responder. Inténtalo nuevamente.",
+                false);
         }
         catch (JsonException)
         {
-            return new ResultadoPago(null, "La respuesta del pago no tiene un formato válido.", false);
+            return new ResultadoPago(
+                null,
+                "La respuesta del pago no tiene un formato válido.",
+                false);
         }
     }
 
     private IActionResult IrAlLogin()
     {
         HttpContext.Session.Clear();
+
         return RedirectToAction(
             "Login",
             "Account",
-            new { aviso = "La sesión venció o no tienes permiso. Inicia sesión nuevamente." });
+            new
+            {
+                aviso = "La sesión venció o no tienes permiso. Inicia sesión nuevamente."
+            });
     }
 
     private static bool EsSinAutorizacion(HttpResponseMessage response)
     {
-        return response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
+        return response.StatusCode is
+            HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden;
     }
 
     private static async Task<string> LeerMensajeErrorAsync(
         HttpResponseMessage response,
         CancellationToken cancellationToken)
     {
+        var mensajePredeterminado = (int)response.StatusCode == 429
+            ? "El servicio recibió demasiadas solicitudes. Espera un momento e inténtalo nuevamente."
+            : "No fue posible completar la operación.";
+
         try
         {
             using var documento = await JsonDocument.ParseAsync(
-                await response.Content.ReadAsStreamAsync(cancellationToken),
+                await response.Content.ReadAsStreamAsync(
+                    cancellationToken),
                 cancellationToken: cancellationToken);
-            return ObtenerTexto(documento.RootElement, "mensaje")
-                ?? "No fue posible completar la operación.";
+
+            return ObtenerTexto(
+                documento.RootElement,
+                "mensaje")
+                ?? mensajePredeterminado;
         }
         catch (JsonException)
         {
-            return "No fue posible completar la operación.";
+            return mensajePredeterminado;
         }
     }
 
-    private static bool IntentarObtenerPedidos(JsonElement elemento, out List<JsonElement> pedidos)
+    private static bool IntentarObtenerPedidos(
+        JsonElement elemento,
+        out List<JsonElement> pedidos)
     {
         if (elemento.ValueKind == JsonValueKind.Array)
         {
@@ -480,10 +705,22 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
 
         if (elemento.ValueKind == JsonValueKind.Object)
         {
-            foreach (var nombre in new[] { "pedidos", "content", "data", "results", "resultado" })
+            foreach (var nombre in new[]
             {
-                if (ObtenerPropiedad(elemento, nombre, out var contenido)
-                    && IntentarObtenerPedidos(contenido, out pedidos))
+                "pedidos",
+                "content",
+                "data",
+                "results",
+                "resultado"
+            })
+            {
+                if (ObtenerPropiedad(
+                        elemento,
+                        nombre,
+                        out var contenido)
+                    && IntentarObtenerPedidos(
+                        contenido,
+                        out pedidos))
                 {
                     return true;
                 }
@@ -503,31 +740,79 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
     private static PedidoCajaViewModel ConvertirPedido(JsonElement pedido)
     {
         pedido = BuscarObjeto(pedido, "pedido") ?? pedido;
-        var productos = ObtenerPropiedad(pedido, "productos", out var listaProductos)
-            || ObtenerPropiedad(pedido, "detalles", out listaProductos)
-            || ObtenerPropiedad(pedido, "items", out listaProductos)
-            ? ObtenerElementos(listaProductos).Select(ConvertirProducto).ToList()
+
+        var productos = ObtenerPropiedad(
+                pedido,
+                "productos",
+                out var listaProductos)
+            || ObtenerPropiedad(
+                pedido,
+                "detalles",
+                out listaProductos)
+            || ObtenerPropiedad(
+                pedido,
+                "items",
+                out listaProductos)
+            ? ObtenerElementos(listaProductos)
+                .Select(ConvertirProducto)
+                .ToList()
             : [];
-        var total = ObtenerDecimal(pedido, "total", "montoTotal", "totalPedido", "importeTotal")
+
+        var total = ObtenerDecimal(
+                pedido,
+                "total",
+                "montoTotal",
+                "totalPedido",
+                "importeTotal")
             ?? productos.Sum(producto => producto.Subtotal);
 
         return new PedidoCajaViewModel
         {
-            Id = ObtenerTexto(pedido, "id", "pedidoId") ?? string.Empty,
-            CodigoCorto = ObtenerTexto(pedido, "codigoCorto", "codigo", "codigoPedido") ?? "Pedido",
+            Id = ObtenerTexto(
+                pedido,
+                "id",
+                "pedidoId") ?? string.Empty,
+
+            CodigoCorto = ObtenerTexto(
+                pedido,
+                "codigoCorto",
+                "codigo",
+                "codigoPedido") ?? "Pedido",
+
             ClienteOMesa = ObtenerClienteOMesa(pedido),
-            Estado = ObtenerTexto(pedido, "estado") ?? string.Empty,
+
+            Estado = ObtenerTexto(
+                pedido,
+                "estado") ?? string.Empty,
+
             Total = total,
+
             Productos = productos
         };
     }
 
     private static ProductoCajaViewModel ConvertirProducto(JsonElement producto)
     {
-        var datosProducto = BuscarObjeto(producto, "producto") ?? producto;
-        var nombre = ObtenerTexto(producto, "nombreProducto", "productoNombre", "nombre")
-            ?? ObtenerTexto(datosProducto, "nombreProducto", "productoNombre", "nombre");
-        var cantidadTexto = ObtenerTexto(producto, "cantidad", "quantity") ?? "1";
+        var datosProducto = BuscarObjeto(
+            producto,
+            "producto") ?? producto;
+
+        var nombre = ObtenerTexto(
+                producto,
+                "nombreProducto",
+                "productoNombre",
+                "nombre")
+            ?? ObtenerTexto(
+                datosProducto,
+                "nombreProducto",
+                "productoNombre",
+                "nombre");
+
+        var cantidadTexto = ObtenerTexto(
+            producto,
+            "cantidad",
+            "quantity") ?? "1";
+
         var cantidad = decimal.TryParse(
             cantidadTexto,
             NumberStyles.Number,
@@ -535,9 +820,22 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
             out var cantidadNumerica)
                 ? cantidadNumerica
                 : 1m;
-        var subtotal = ObtenerDecimal(producto, "subtotal", "subTotal", "importe")
-            ?? cantidad * (ObtenerDecimal(producto, "precioUnitario", "precio", "precioProducto")
-                ?? ObtenerDecimal(datosProducto, "precio") ?? 0m);
+
+        var subtotal = ObtenerDecimal(
+                producto,
+                "subtotal",
+                "subTotal",
+                "importe")
+            ?? cantidad * (
+                ObtenerDecimal(
+                    producto,
+                    "precioUnitario",
+                    "precio",
+                    "precioProducto")
+                ?? ObtenerDecimal(
+                    datosProducto,
+                    "precio")
+                ?? 0m);
 
         return new ProductoCajaViewModel
         {
@@ -549,53 +847,88 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
 
     private static string ObtenerClienteOMesa(JsonElement pedido)
     {
-        var clienteOMesa = ObtenerTexto(pedido, "clienteOMesa");
+        var clienteOMesa = ObtenerTexto(
+            pedido,
+            "clienteOMesa");
+
         if (!string.IsNullOrWhiteSpace(clienteOMesa))
         {
             return clienteOMesa;
         }
 
-        var cliente = ObtenerTexto(pedido, "clienteNombre", "nombreCliente", "cliente");
-        var mesa = ObtenerTexto(pedido, "mesaNombre", "numeroMesa", "mesa");
+        var cliente = ObtenerTexto(
+            pedido,
+            "clienteNombre",
+            "nombreCliente",
+            "cliente");
+
+        var mesa = ObtenerTexto(
+            pedido,
+            "mesaNombre",
+            "numeroMesa",
+            "mesa");
+
         return string.Join(" · ", new[]
         {
-            string.IsNullOrWhiteSpace(cliente) ? null : $"Cliente: {cliente}",
-            string.IsNullOrWhiteSpace(mesa) ? null : $"Mesa: {mesa}"
+            string.IsNullOrWhiteSpace(cliente)
+                ? null
+                : $"Cliente: {cliente}",
+
+            string.IsNullOrWhiteSpace(mesa)
+                ? null
+                : $"Mesa: {mesa}"
         }.Where(valor => valor is not null));
     }
 
-    private static IEnumerable<JsonElement> ObtenerElementos(JsonElement elemento)
+    private static IEnumerable<JsonElement> ObtenerElementos(
+        JsonElement elemento)
     {
         return elemento.ValueKind == JsonValueKind.Array
             ? elemento.EnumerateArray().ToArray()
             : [];
     }
 
-    private static JsonElement? BuscarObjeto(JsonElement elemento, string nombre)
+    private static JsonElement? BuscarObjeto(
+        JsonElement elemento,
+        string nombre)
     {
-        return ObtenerPropiedad(elemento, nombre, out var valor)
+        return ObtenerPropiedad(
+                elemento,
+                nombre,
+                out var valor)
             && valor.ValueKind == JsonValueKind.Object
                 ? valor
                 : null;
     }
 
-    private static string? ObtenerTexto(JsonElement elemento, params string[] nombres)
+    private static string? ObtenerTexto(
+        JsonElement elemento,
+        params string[] nombres)
     {
         foreach (var nombre in nombres)
         {
-            if (!ObtenerPropiedad(elemento, nombre, out var valor))
+            if (!ObtenerPropiedad(
+                    elemento,
+                    nombre,
+                    out var valor))
             {
                 continue;
             }
 
-            if (valor.ValueKind is JsonValueKind.String or JsonValueKind.Number)
+            if (valor.ValueKind is
+                JsonValueKind.String or JsonValueKind.Number)
             {
                 return valor.ToString();
             }
 
             if (valor.ValueKind == JsonValueKind.Object)
             {
-                var textoAnidado = ObtenerTexto(valor, "nombre", "numero", "nombreCompleto");
+                var textoAnidado = ObtenerTexto(
+                    valor,
+                    "nombre",
+                    "numero",
+                    "nombreCompleto");
+
                 if (!string.IsNullOrWhiteSpace(textoAnidado))
                 {
                     return textoAnidado;
@@ -606,22 +939,32 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
         return null;
     }
 
-    private static decimal? ObtenerDecimal(JsonElement elemento, params string[] nombres)
+    private static decimal? ObtenerDecimal(
+        JsonElement elemento,
+        params string[] nombres)
     {
         foreach (var nombre in nombres)
         {
-            if (!ObtenerPropiedad(elemento, nombre, out var valor))
+            if (!ObtenerPropiedad(
+                    elemento,
+                    nombre,
+                    out var valor))
             {
                 continue;
             }
 
-            if (valor.ValueKind == JsonValueKind.Number && valor.TryGetDecimal(out var numero))
+            if (valor.ValueKind == JsonValueKind.Number
+                && valor.TryGetDecimal(out var numero))
             {
                 return numero;
             }
 
             if (valor.ValueKind == JsonValueKind.String
-                && decimal.TryParse(valor.GetString(), NumberStyles.Number, CultureInfo.InvariantCulture, out numero))
+                && decimal.TryParse(
+                    valor.GetString(),
+                    NumberStyles.Number,
+                    CultureInfo.InvariantCulture,
+                    out numero))
             {
                 return numero;
             }
@@ -630,13 +973,19 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
         return null;
     }
 
-    private static bool ObtenerPropiedad(JsonElement elemento, string nombre, out JsonElement valor)
+    private static bool ObtenerPropiedad(
+        JsonElement elemento,
+        string nombre,
+        out JsonElement valor)
     {
         if (elemento.ValueKind == JsonValueKind.Object)
         {
             foreach (var propiedad in elemento.EnumerateObject())
             {
-                if (string.Equals(propiedad.Name, nombre, StringComparison.OrdinalIgnoreCase))
+                if (string.Equals(
+                    propiedad.Name,
+                    nombre,
+                    StringComparison.OrdinalIgnoreCase))
                 {
                     valor = propiedad.Value;
                     return true;
@@ -648,5 +997,8 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
         return false;
     }
 
-    private readonly record struct ResultadoPago(PagoCajaViewModel? Pago, string? Mensaje, bool SinAutorizacion);
+    private readonly record struct ResultadoPago(
+        PagoCajaViewModel? Pago,
+        string? Mensaje,
+        bool SinAutorizacion);
 }

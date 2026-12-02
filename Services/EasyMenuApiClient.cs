@@ -19,6 +19,14 @@ public sealed class EasyMenuApiClient(HttpClient httpClient)
             return null;
         }
 
+        if (response.StatusCode == HttpStatusCode.TooManyRequests)
+        {
+            throw new HttpRequestException(
+                "Se alcanzó el límite de intentos de inicio de sesión.",
+                null,
+                response.StatusCode);
+        }
+
         response.EnsureSuccessStatusCode();
         return await response.Content.ReadFromJsonAsync<LoginResponse>(cancellationToken)
             ?? throw new JsonException("La respuesta de inicio de sesión está vacía.");
@@ -82,7 +90,7 @@ public sealed class EasyMenuApiClient(HttpClient httpClient)
     }
 
     public async Task<HttpResponseMessage> CobrarPedidoAsync(
-        string pedidoId,
+        long pedidoId,
         string metodoPago,
         decimal? montoRecibido,
         string token,

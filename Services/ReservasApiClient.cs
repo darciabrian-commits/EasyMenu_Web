@@ -228,6 +228,28 @@ public sealed class ReservasApiClient
                 return (propiedad.GetString()!, false);
             }
 
+            if (documento.RootElement.ValueKind == JsonValueKind.Object
+                && documento.RootElement.TryGetProperty("errors", out var errores)
+                && errores.ValueKind == JsonValueKind.Object)
+            {
+                foreach (var error in errores.EnumerateObject())
+                {
+                    if (error.Value.ValueKind != JsonValueKind.Array)
+                    {
+                        continue;
+                    }
+
+                    var detalle = error.Value.EnumerateArray()
+                        .FirstOrDefault(elemento =>
+                            elemento.ValueKind == JsonValueKind.String
+                            && !string.IsNullOrWhiteSpace(elemento.GetString()));
+                    if (detalle.ValueKind == JsonValueKind.String)
+                    {
+                        return ($"{error.Name}: {detalle.GetString()}", false);
+                    }
+                }
+            }
+
             return (MensajePredeterminado(response.StatusCode), false);
         }
         catch (JsonException)
@@ -243,6 +265,7 @@ public sealed class ReservasApiClient
         HttpStatusCode.Forbidden => "Reservas rechazó la autorización del servicio.",
         HttpStatusCode.NotFound => "No se encontró el recurso solicitado en Reservas.",
         HttpStatusCode.Conflict => "La operación entra en conflicto con el estado actual.",
+        HttpStatusCode.TooManyRequests => "Reservas recibió demasiadas solicitudes. Inténtalo más tarde.",
         _ when (int)statusCode >= 500 => "El servicio de Reservas no está disponible temporalmente.",
         _ => "No fue posible completar la operación en Reservas."
     };

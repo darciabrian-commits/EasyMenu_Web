@@ -17,6 +17,7 @@ public sealed class PedidoCajaViewModel
     public string? Mensaje { get; init; }
     public string? MensajePago { get; init; }
     public PagoCajaViewModel? Pago { get; init; }
+    public bool PuedeCobrar { get; init; }
 }
 
 public sealed class PagoCajaViewModel

@@ -24,7 +24,7 @@ public sealed class AdminController(EasyMenuApiClient apiClient) : Controller
     [HttpGet]
     public IActionResult ResumenVentas() => View(new ResumenVentasViewModel
     {
-        Fecha = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
+        Fecha = ObtenerFechaActualElSalvador().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)
     });
 
     [HttpGet]
@@ -39,7 +39,7 @@ public sealed class AdminController(EasyMenuApiClient apiClient) : Controller
         {
             return PartialView("_ResumenVentas", new ResumenVentasViewModel
             {
-                Fecha = DateOnly.FromDateTime(DateTime.Today).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
+                Fecha = ObtenerFechaActualElSalvador().ToString("yyyy-MM-dd", CultureInfo.InvariantCulture),
                 Mensaje = "Selecciona una fecha válida."
             });
         }
@@ -825,17 +825,21 @@ public sealed class AdminController(EasyMenuApiClient apiClient) : Controller
         HttpResponseMessage response,
         CancellationToken cancellationToken)
     {
+        var mensajePredeterminado = (int)response.StatusCode == 429
+            ? "El servicio recibió demasiadas solicitudes. Espera un momento e inténtalo nuevamente."
+            : "No fue posible completar la operación.";
+
         try
         {
             using var documento = await JsonDocument.ParseAsync(
                 await response.Content.ReadAsStreamAsync(cancellationToken),
                 cancellationToken: cancellationToken);
             return ObtenerTexto(documento.RootElement, "mensaje")
-                ?? "No fue posible completar la operación.";
+                ?? mensajePredeterminado;
         }
         catch (JsonException)
         {
-            return "No fue posible completar la operación.";
+            return mensajePredeterminado;
         }
     }
 
@@ -1227,5 +1231,12 @@ public sealed class AdminController(EasyMenuApiClient apiClient) : Controller
 
         var zonaElSalvador = TimeZoneInfo.FindSystemTimeZoneById("America/El_Salvador");
         return TimeZoneInfo.ConvertTimeFromUtc(DateTime.SpecifyKind(fechaUtc, DateTimeKind.Utc), zonaElSalvador);
+    }
+
+    private static DateOnly ObtenerFechaActualElSalvador()
+    {
+        var zonaElSalvador = TimeZoneInfo.FindSystemTimeZoneById("America/El_Salvador");
+        var ahoraElSalvador = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zonaElSalvador);
+        return DateOnly.FromDateTime(ahoraElSalvador.DateTime);
     }
 }

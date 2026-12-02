@@ -164,17 +164,21 @@ public sealed class CocinaController(EasyMenuApiClient apiClient) : Controller
         HttpResponseMessage response,
         CancellationToken cancellationToken)
     {
+        var mensajePredeterminado = (int)response.StatusCode == 429
+            ? "El servicio recibió demasiadas solicitudes. Espera un momento e inténtalo nuevamente."
+            : "No fue posible completar la operación.";
+
         try
         {
             using var documento = await JsonDocument.ParseAsync(
                 await response.Content.ReadAsStreamAsync(cancellationToken),
                 cancellationToken: cancellationToken);
             return ObtenerTexto(documento.RootElement, "mensaje")
-                ?? "No fue posible completar la operación.";
+                ?? mensajePredeterminado;
         }
         catch (JsonException)
         {
-            return "No fue posible completar la operación.";
+            return mensajePredeterminado;
         }
     }
 

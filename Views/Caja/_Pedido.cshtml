@@ -39,7 +39,7 @@ else
                 <dd class="col-7 fw-bold">@Model.Total.ToString("C2", System.Globalization.CultureInfo.GetCultureInfo("en-US"))</dd>
             </dl>
 
-            @if (Model.Estado == "PENDIENTE_PAGO")
+            @if (Model.PuedeCobrar)
             {
                 <hr />
                 <h3 class="h5">Cobrar pedido</h3>
@@ -102,7 +102,7 @@ else
                             <div class="mb-3">
                                 <label class="form-label" for="motivo-reembolso">Motivo del reembolso</label>
                                 <textarea id="motivo-reembolso" name="motivo" class="form-control"
-                                          rows="3" required></textarea>
+                                          rows="3" maxlength="255" required></textarea>
                             </div>
                             <button class="btn btn-danger" type="submit">Confirmar reembolso</button>
                         </form>

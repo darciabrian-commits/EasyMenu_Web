@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Globalization;
 using System.Diagnostics.CodeAnalysis;
 using System.ComponentModel.DataAnnotations;
 using EasyMenu.Web.Controllers;
@@ -35,7 +36,10 @@ await Ejecutar("reservas crea con el DTO del contrato", ReservasCreaConDtoCorrec
 await Ejecutar("reservas edita con el DTO del contrato", ReservasEditaConDtoCorrecto);
 await Ejecutar("reservas cambia estado mediante PATCH", ReservasCambiaEstado);
 await Ejecutar("reservas cancela mediante PATCH sin DELETE", ReservasCancelaMedianteEstado);
+await Ejecutar("reservas reactivan canceladas solo a estados permitidos", ReservasReactivaCanceladas);
+await Ejecutar("reservas atendidas no pueden editarse ni cambiarse", ReservasAtendidasSonInmutables);
 await Ejecutar("reservas rechaza fechas pasadas", ReservasRechazaFechasPasadas);
+await Ejecutar("reservas valida fechas con la zona de El Salvador", ReservasValidaFechaEnElSalvador);
 await Ejecutar("reservas rechaza cantidades inválidas", ReservasRechazaCantidadesInvalidas);
 await Ejecutar("reservas conserva el error de conflicto 409", ReservasManejaConflicto);
 await Ejecutar("reservas presenta el error 404", ReservasManejaNoEncontrado);
@@ -44,6 +48,7 @@ await Ejecutar("cocina no recibe datos personales de reservas", CocinaNoRecibeTe
 await Ejecutar("cocina no puede modificar reservas", CocinaNoPuedeModificarReservas);
 await Ejecutar("reservas conserva la sesión ante errores 401 y 403", ReservasConservaSesionAnteErrores);
 await Ejecutar("el resumen consulta por fecha y deserializa todos sus campos", ResumenVentasConsultaFechaYDeserializaCampos);
+await Ejecutar("el resumen usa la fecha actual de El Salvador", ResumenVentasUsaFechaElSalvador);
 await Ejecutar("el resumen muestra los errores HTTP de la API", ResumenVentasMuestraErrorHttp);
 await Ejecutar("las acciones de administración son exclusivas del administrador", AdminRechazaRolesNoPermitidos);
 await Ejecutar("el personal se lista sin conservar contraseñas", PersonalListaUsuariosSinClave);
@@ -52,15 +57,28 @@ await Ejecutar("personal rechaza roles inválidos sin llamar a la API", Personal
 await Ejecutar("personal muestra errores HTTP al crear usuarios", PersonalMuestraErrorHttpAlCrear);
 await Ejecutar("personal desactiva usuarios mediante PATCH", PersonalDesactivaUsuario);
 await Ejecutar("el cobro consulta el pedido y usa el PagoDTO real", CobroConsultaPedidoYUsaPagoDto);
+await Ejecutar("Caja busca códigos cortos de seis y diez caracteres", CajaBuscaPedidosPorCodigo);
+await Ejecutar("la consulta pública por código puede omitir el ID interno", CajaConsultaPublicaDevuelveIdNulo);
+await Ejecutar("Caja no encuentra pedidos ausentes en el listado autenticado", CajaCodigoNoEncontrado);
+await Ejecutar("Caja rechaza pedidos sin ID interno numérico", CajaPedidoSinIdNumerico);
+await Ejecutar("Caja oculta el cobro si falla la consulta previa del pago", CajaVistaBloqueaCobroSiConsultaPagoFalla);
+await Ejecutar("Caja informa fallos al consultar el listado de pedidos", CajaInformaFalloAlConsultarPedidos);
+await Ejecutar("el cobro rechaza identificadores internos inválidos", CobroRechazaIdInvalido);
 await Ejecutar("el cobro rechaza pagos duplicados", CobroRechazaPagoDuplicado);
+await Ejecutar("el cobro consulta pagos antes de decidir por el estado del pedido", CobroConsultaPagoAntesDeRechazarPedidoPagado);
+await Ejecutar("el cobro se bloquea si no se puede determinar el pago existente", CobroBloqueaSiConsultaPagoFalla);
 await Ejecutar("el cobro muestra el rechazo de duplicado de la API", CobroMuestraDuplicadoDeApi);
 await Ejecutar("el cobro valida efectivo contra el total real", CobroValidaMontoContraTotalReal);
+await Ejecutar("el reembolso rechaza motivos que superan 255 caracteres", ReembolsoRechazaMotivoLargo);
+await Ejecutar("la caja informa respuestas 429 de la API", CajaInformaLimiteDeSolicitudes);
 await Ejecutar("productos rechaza categorías manipuladas sin llamar a la API", ProductoRechazaCategoriaInvalida);
 await Ejecutar("el login diferencia error del servidor de credenciales incorrectas", LoginDistingueErrorServidor);
+await Ejecutar("el login informa el límite HTTP 429", LoginInformaLimiteDeIntentos);
 await Ejecutar("el login exige todos los campos del DTO y limpia sesión", LoginValidaDtoYLimpiaSesion);
 await Ejecutar("el logout limpia la sesión", LogoutLimpiaSesion);
 await Ejecutar("RequireRole conserva la sesión y responde 403 para rol no permitido", RequireRoleRechazaRolNoPermitido);
 await Ejecutar("RequireRole redirige al login cuando falta la sesión", RequireRoleRedirigeSinSesion);
+await Ejecutar("RequireRole redirige cuando expira el JWT", RequireRoleRedirigeConTokenExpirado);
 
 Console.WriteLine(fallos == 0 ? "Todas las pruebas pasaron." : $"{fallos} prueba(s) fallaron.");
 Environment.ExitCode = fallos == 0 ? 0 : 1;
@@ -77,6 +95,17 @@ async Task Ejecutar(string nombre, Func<Task> prueba)
         fallos++;
         Console.Error.WriteLine($"FAIL {nombre}: {excepcion.Message}");
     }
+}
+
+static async Task CajaInformaLimiteDeSolicitudes()
+{
+    var cliente = CrearCliente((_, _) =>
+        Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests)));
+    var resultado = await CrearCajaController(cliente).PedidosPorCobrar(CancellationToken.None);
+    var modelo = (PedidosPorCobrarViewModel)((PartialViewResult)resultado).Model!;
+
+    Verificar(modelo.Mensaje?.Contains("demasiadas solicitudes", StringComparison.OrdinalIgnoreCase) == true,
+        "No se mostró un mensaje claro ante la respuesta 429.");
 }
 
 static async Task MesasListaYConsulta()
@@ -110,6 +139,22 @@ static async Task MesasListaYConsulta()
         $"No se devolvió el detalle deserializado de la mesa ({detalleParcial?.ViewName}, {modeloDetalle?.Mensaje}, {modeloDetalle?.Mesa?.Id}).");
     Verificar(rutas.SequenceEqual(["GET /api/Mesas", "GET /api/Mesas/12"]),
         "El listado o detalle no usó la ruta GET correspondiente.");
+}
+
+static Task ResumenVentasUsaFechaElSalvador()
+{
+    var controller = CrearAdminController(CrearCliente((_, _) =>
+        throw new InvalidOperationException("La vista inicial no debe llamar a la API.")));
+    var resultado = (ViewResult)controller.ResumenVentas();
+    var modelo = (ResumenVentasViewModel)resultado.Model!;
+    var zonaElSalvador = TimeZoneInfo.FindSystemTimeZoneById("America/El_Salvador");
+    var fechaEsperada = DateOnly.FromDateTime(
+        TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zonaElSalvador).DateTime)
+        .ToString("yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+    Verificar(modelo.Fecha == fechaEsperada,
+        "El resumen inicial no usa la fecha comercial de El Salvador.");
+    return Task.CompletedTask;
 }
 
 static async Task MesasCreaYEdita()
@@ -451,16 +496,23 @@ static async Task ReservasCreaConDtoCorrecto()
 
 static async Task ReservasEditaConDtoCorrecto()
 {
-    var solicitudes = new List<(HttpMethod Metodo, string Ruta, string Cuerpo)>();
+    var solicitudes = new List<(HttpMethod Metodo, string Ruta, string? Cuerpo)>();
     var cliente = CrearClienteReservas(async (request, cancellationToken) =>
     {
-        if (request.RequestUri!.AbsolutePath == "/api/Mesas")
+        var ruta = request.RequestUri!.AbsolutePath;
+        if (ruta == "/api/Mesas")
         {
             return JsonResponse(HttpStatusCode.OK, JsonMesas());
         }
 
+        if (ruta == "/api/Reservas/42" && request.Method == HttpMethod.Get)
+        {
+            solicitudes.Add((request.Method, ruta, null));
+            return JsonResponse(HttpStatusCode.OK, JsonReserva());
+        }
+
         var cuerpo = await request.Content!.ReadAsStringAsync(cancellationToken);
-        solicitudes.Add((request.Method, request.RequestUri.AbsolutePath, cuerpo));
+        solicitudes.Add((request.Method, ruta, cuerpo));
         return JsonResponse(HttpStatusCode.OK, JsonReserva());
     });
     var modelo = ReservaFormularioValido();
@@ -470,11 +522,12 @@ static async Task ReservasEditaConDtoCorrecto()
 
     Verificar(resultado is RedirectToActionResult { ActionName: nameof(ReservasController.Index) },
         "La edición correcta no regresó al listado.");
-    Verificar(solicitudes.Count == 1
-        && solicitudes[0].Metodo == HttpMethod.Put
-        && solicitudes[0].Ruta == "/api/Reservas/42",
+    Verificar(solicitudes.Count == 2
+        && solicitudes[0] == (HttpMethod.Get, "/api/Reservas/42", (string?)null)
+        && solicitudes[1].Metodo == HttpMethod.Put
+        && solicitudes[1].Ruta == "/api/Reservas/42",
         "La edición no usó PUT /api/Reservas/{id}.");
-    using var documento = JsonDocument.Parse(solicitudes[0].Cuerpo);
+    using var documento = JsonDocument.Parse(solicitudes[1].Cuerpo!);
     Verificar(documento.RootElement.EnumerateObject().Select(propiedad => propiedad.Name)
             .ToHashSet(StringComparer.Ordinal)
             .SetEquals(["nombreCliente", "telefono", "fechaReserva", "horaReserva", "cantidadPersonas", "mesaId", "observaciones"])
@@ -492,7 +545,9 @@ static async Task ReservasCambiaEstado()
             ? null
             : await request.Content.ReadAsStringAsync(cancellationToken);
         solicitudes.Add((request.Method, request.RequestUri!.AbsolutePath, cuerpo));
-        return JsonResponse(HttpStatusCode.OK, JsonReserva(estado: "CONFIRMADA"));
+        return JsonResponse(
+            HttpStatusCode.OK,
+            JsonReserva(estado: request.Method == HttpMethod.Get ? "PENDIENTE" : "CONFIRMADA"));
     });
 
     var resultado = await CrearReservasController(cliente).CambiarEstado(
@@ -529,7 +584,9 @@ static async Task ReservasCancelaMedianteEstado()
             estado = documento.RootElement.GetProperty("estado").GetString();
         }
 
-        return JsonResponse(HttpStatusCode.OK, JsonReserva(estado: "CANCELADA"));
+        return JsonResponse(
+            HttpStatusCode.OK,
+            JsonReserva(estado: request.Method == HttpMethod.Get ? "PENDIENTE" : "CANCELADA"));
     });
 
     var resultado = await CrearReservasController(cliente).Cancelar(42, CancellationToken.None);
@@ -538,6 +595,83 @@ static async Task ReservasCancelaMedianteEstado()
         && metodos.SequenceEqual([HttpMethod.Get, HttpMethod.Patch])
         && estado == "CANCELADA",
         "La cancelación no cambió el estado mediante PATCH sin DELETE.");
+}
+
+static async Task ReservasReactivaCanceladas()
+{
+    foreach (var estadoDestino in new[] { "PENDIENTE", "CONFIRMADA" })
+    {
+        var solicitudes = new List<(HttpMethod Metodo, string Ruta, string? Cuerpo)>();
+        var cliente = CrearClienteReservas(async (request, cancellationToken) =>
+        {
+            var ruta = request.RequestUri!.AbsolutePath;
+            var cuerpo = request.Content is null
+                ? null
+                : await request.Content.ReadAsStringAsync(cancellationToken);
+            solicitudes.Add((request.Method, ruta, cuerpo));
+            return JsonResponse(
+                HttpStatusCode.OK,
+                JsonReserva(estado: request.Method == HttpMethod.Get ? "CANCELADA" : estadoDestino));
+        });
+
+        var resultado = await CrearReservasController(cliente).CambiarEstado(
+            42,
+            estadoDestino,
+            CancellationToken.None);
+
+        Verificar(resultado is RedirectToActionResult
+            && solicitudes.Count == 2
+            && solicitudes[0].Metodo == HttpMethod.Get
+            && solicitudes[1].Metodo == HttpMethod.Patch,
+            $"No se reactivó una reserva CANCELADA a {estadoDestino}.");
+        using var documento = JsonDocument.Parse(solicitudes[1].Cuerpo!);
+        Verificar(documento.RootElement.GetProperty("estado").GetString() == estadoDestino,
+            $"La reactivación no envió el estado {estadoDestino} al endpoint real.");
+    }
+
+    var llamadasApi = 0;
+    var clienteInvalido = CrearClienteReservas((_, _) =>
+    {
+        llamadasApi++;
+        throw new InvalidOperationException("No se debe consultar la API con un estado no permitido.");
+    });
+    var resultadoInvalido = await CrearReservasController(clienteInvalido).CambiarEstado(
+        42,
+        "ATENDIDA",
+        CancellationToken.None);
+    Verificar(resultadoInvalido is BadRequestResult && llamadasApi == 0,
+        "CambiarEstado permitió un estado fuera de las opciones de la acción.");
+}
+
+static async Task ReservasAtendidasSonInmutables()
+{
+    var solicitudes = new List<(HttpMethod Metodo, string Ruta)>();
+    var cliente = CrearClienteReservas((request, _) =>
+    {
+        var ruta = request.RequestUri!.AbsolutePath;
+        solicitudes.Add((request.Method, ruta));
+        var cuerpo = ruta == "/api/Mesas"
+            ? JsonMesas()
+            : JsonReserva(estado: "ATENDIDA");
+        return Task.FromResult(JsonResponse(HttpStatusCode.OK, cuerpo));
+    });
+
+    var controller = CrearReservasController(cliente);
+    var editarGet = await controller.Editar(42, CancellationToken.None);
+    var editarPost = await controller.Editar(42, ReservaFormularioValido(), CancellationToken.None);
+    var cancelar = await controller.Cancelar(42, CancellationToken.None);
+
+    Verificar(editarGet is RedirectToActionResult
+        && editarPost is RedirectToActionResult
+        && cancelar is RedirectToActionResult,
+        "Una reserva ATENDIDA no fue bloqueada en el servidor.");
+    Verificar(solicitudes.Count == 4
+        && solicitudes.Count(solicitud => solicitud.Metodo == HttpMethod.Get
+            && solicitud.Ruta == "/api/Reservas/42") == 3
+        && solicitudes.Count(solicitud => solicitud.Metodo == HttpMethod.Get
+            && solicitud.Ruta == "/api/Mesas") == 1
+        && solicitudes.All(solicitud => solicitud.Metodo == HttpMethod.Get),
+        "Se intentó editar o cambiar el estado de una reserva ATENDIDA.");
 }
 
 static async Task ReservasRechazaFechasPasadas()
@@ -556,6 +690,51 @@ static async Task ReservasRechazaFechasPasadas()
     Verificar(resultado is ViewResult && llamadasCrear == 0
         && controller.ModelState.ContainsKey(nameof(ReservaFormularioViewModel.FechaReserva)),
         "Una fecha pasada llegó a la API o no se informó en el formulario.");
+}
+
+static async Task ReservasValidaFechaEnElSalvador()
+{
+    var zonaElSalvador = TimeZoneInfo.FindSystemTimeZoneById("America/El_Salvador");
+    var fechaHoraFutura = TimeZoneInfo.ConvertTime(DateTimeOffset.UtcNow, zonaElSalvador)
+        .AddHours(2);
+    var fechaReserva = DateOnly.FromDateTime(fechaHoraFutura.DateTime);
+    var horaReserva = TimeOnly.FromDateTime(fechaHoraFutura.DateTime);
+    var zonaAnterior = Environment.GetEnvironmentVariable("TZ");
+    var llamadasCrear = 0;
+
+    try
+    {
+        Environment.SetEnvironmentVariable("TZ", "Pacific/Kiritimati");
+        TimeZoneInfo.ClearCachedData();
+        var horaLocalServidor = DateTime.Now;
+        var fechaHoraReservada = fechaReserva.ToDateTime(horaReserva);
+        Verificar(fechaHoraReservada <= horaLocalServidor,
+            "La prueba no reprodujo la diferencia entre la zona del servidor y El Salvador.");
+
+        var cliente = CrearClienteReservas((request, _) =>
+        {
+            if (request.RequestUri!.AbsolutePath == "/api/Mesas")
+            {
+                return Task.FromResult(JsonResponse(HttpStatusCode.OK, JsonMesas()));
+            }
+
+            llamadasCrear++;
+            return Task.FromResult(JsonResponse(HttpStatusCode.Created, JsonReserva(fechaReserva)));
+        });
+        var modelo = ReservaFormularioValido();
+        modelo.FechaReserva = fechaReserva;
+        modelo.HoraReserva = horaReserva;
+
+        var resultado = await CrearReservasController(cliente).Crear(modelo, CancellationToken.None);
+
+        Verificar(resultado is RedirectToActionResult && llamadasCrear == 1,
+            "Se rechazó una hora futura de El Salvador por usar la zona del servidor.");
+    }
+    finally
+    {
+        Environment.SetEnvironmentVariable("TZ", zonaAnterior);
+        TimeZoneInfo.ClearCachedData();
+    }
 }
 
 static async Task ReservasRechazaCantidadesInvalidas()
@@ -680,17 +859,36 @@ static Task ReservasProtegePorRol()
 
 static async Task CocinaNoRecibeTelefonoReserva()
 {
-    var cliente = CrearClienteReservas((_, _) =>
-        Task.FromResult(JsonResponse(HttpStatusCode.OK, $"[{JsonReserva()}]")));
+    var cliente = CrearClienteReservas((request, _) =>
+        Task.FromResult(JsonResponse(
+            HttpStatusCode.OK,
+            request.RequestUri!.AbsolutePath == "/api/Reservas/42"
+                ? JsonReserva()
+                : $"[{JsonReserva()}]")));
 
-    var resultado = await CrearReservasController(cliente, "COCINA").Lista(null, CancellationToken.None);
-    var modelo = ((PartialViewResult)resultado).Model as ReservasListaViewModel;
-    var reserva = modelo?.Reservas.Single();
+    var controller = CrearReservasController(cliente, "COCINA");
+    var resultadoLista = await controller.Lista(null, CancellationToken.None);
+    var modeloLista = ((PartialViewResult)resultadoLista).Model as ReservasListaViewModel;
+    var reservaLista = modeloLista?.Reservas.Single();
+    var resultadoDetalle = await controller.Detalle(42, CancellationToken.None);
+    var modeloDetalle = (ReservaDetalleViewModel)((ViewResult)resultadoDetalle).Model!;
+    var reservaDetalle = modeloDetalle.Reserva;
 
-    Verificar(!modelo!.MostrarDatosCliente
-        && reserva?.NombreCliente is null
-        && reserva?.Telefono is null,
+    Verificar(!modeloLista!.MostrarDatosCliente
+        && reservaLista?.NombreCliente is null
+        && reservaLista?.Telefono is null
+        && reservaLista?.Observaciones is null
+        && !modeloDetalle.MostrarDatosCliente
+        && reservaDetalle?.NombreCliente is null
+        && reservaDetalle?.Telefono is null
+        && reservaDetalle?.Observaciones is null,
         "El modelo entregado a COCINA contiene datos personales del cliente.");
+
+    var salidaSerializada = JsonSerializer.Serialize(new { modeloLista, modeloDetalle });
+    Verificar(!salidaSerializada.Contains("Ana Pérez", StringComparison.Ordinal)
+        && !salidaSerializada.Contains("5551234", StringComparison.Ordinal)
+        && !salidaSerializada.Contains("Silla infantil", StringComparison.Ordinal),
+        "Los datos personales de la reserva aparecen en el modelo entregado a Cocina.");
 }
 
 static Task CocinaNoPuedeModificarReservas()
@@ -759,12 +957,12 @@ static async Task ReservasClienteRespetaContrato()
 {
     const string clave = "clave-prueba-reservas-0123456789-ABC";
     const string mesaJson = """
-        {"id":12,"numero":8,"capacidad":4,"activa":true,"fechaCreacion":"2026-01-02T03:04:05Z"}
+        {"id":12,"numero":8,"capacidad":4,"activa":true,"fechaCreacion":"2026-01-02T03:04:05"}
         """;
     const string reservaJson = """
-        {"id":20,"nombreCliente":"Ana","telefono":"5551234","fechaReserva":"2026-03-04",
-         "horaReserva":"19:30:00","cantidadPersonas":3,"mesaId":12,"numeroMesa":8,
-         "estado":"PENDIENTE","observaciones":"Ventana","fechaCreacion":"2026-01-02T03:04:05Z"}
+        {"id":20,"nombreCliente":"Ana","telefono":null,"fechaReserva":"2026-03-04",
+         "horaReserva":"19:30:00","cantidadPersonas":3,"mesaId":12,"numeroMesa":null,
+         "estado":"PENDIENTE","observaciones":"Ventana","fechaCreacion":"2026-01-02T03:04:05"}
         """;
     var solicitudes = new List<(HttpMethod Metodo, string Ruta, string? Cuerpo, string? Clave, string? Autorizacion)>();
     var cliente = CrearClienteReservas(async (request, cancellationToken) =>
@@ -835,11 +1033,13 @@ static async Task ReservasClienteRespetaContrato()
         }.All(exito => exito),
         "Una operación tipada de Reservas no se deserializó correctamente.");
     Verificar(mesaConsultada.Value?.FechaCreacion
-        == new DateTimeOffset(2026, 1, 2, 3, 4, 5, TimeSpan.Zero),
+        == new DateTime(2026, 1, 2, 3, 4, 5, DateTimeKind.Unspecified),
         "No se deserializó la fecha de creación de la mesa.");
     Verificar(reservaConsultada.Value?.FechaReserva == fecha
-        && reservaConsultada.Value.HoraReserva == new TimeOnly(19, 30),
-        "No se deserializaron DateOnly y TimeOnly de la reserva.");
+        && reservaConsultada.Value.HoraReserva == new TimeOnly(19, 30)
+        && reservaConsultada.Value.Telefono is null
+        && reservaConsultada.Value.NumeroMesa is null,
+        "No se deserializaron fechas u opcionales de la reserva según el contrato.");
     Verificar(reservasFecha.Value?.Single().FechaReserva == fecha,
         "La búsqueda por fecha no devolvió la reserva esperada.");
 
@@ -919,6 +1119,30 @@ static async Task ReservasClienteManejaErroresHttp()
         Verificar(resultado.StatusCode == estado && resultado.Mensaje == mensaje,
             $"No se preservó el estado o mensaje HTTP {((int)estado)}.");
     }
+
+    var validacion = CrearClienteReservas((_, _) => Task.FromResult(JsonResponse(
+        HttpStatusCode.BadRequest,
+        """{"type":"about:blank","title":"One or more validation errors occurred.","status":400,"errors":{"NombreCliente":["El nombre no puede superar 120 caracteres."]}}""")));
+    var errorValidacion = await validacion.CrearReservaAsync(new ReservaCreate
+    {
+        NombreCliente = new string('A', 121),
+        Telefono = null,
+        FechaReserva = new DateOnly(2026, 3, 4),
+        HoraReserva = new TimeOnly(19, 30),
+        CantidadPersonas = 2,
+        MesaId = 12
+    });
+    Verificar(errorValidacion.StatusCode == HttpStatusCode.BadRequest
+        && errorValidacion.Mensaje == "NombreCliente: El nombre no puede superar 120 caracteres.",
+        "No se extrajo el mensaje de errors en ValidationProblemDetails.");
+
+    var limite = CrearClienteReservas((_, _) => Task.FromResult(JsonResponse(
+        HttpStatusCode.TooManyRequests,
+        "{}")));
+    var errorLimite = await limite.ObtenerMesaAsync(12);
+    Verificar(errorLimite.StatusCode == HttpStatusCode.TooManyRequests
+        && errorLimite.Mensaje?.Contains("demasiadas solicitudes", StringComparison.OrdinalIgnoreCase) == true,
+        "No se presentó un mensaje específico para HTTP 429.");
 
     var jsonInvalido = CrearClienteReservas((_, _) =>
         Task.FromResult(JsonResponse(HttpStatusCode.OK, """{"id":""")));
@@ -1019,24 +1243,25 @@ static async Task CobroConsultaPedidoYUsaPagoDto()
 
         return Task.FromResult(request.RequestUri.AbsolutePath switch
         {
-            "/api/pedidos/p1" => JsonResponse(HttpStatusCode.OK, """{"id":"p1","estado":"PENDIENTE_PAGO","total":45.00}"""),
-            "/api/pagos/pedido/p1" => new HttpResponseMessage(HttpStatusCode.NotFound),
+            "/api/pedidos/1" => JsonResponse(HttpStatusCode.OK,
+                """{"id":1,"codigoCorto":"ABC123","clienteOMesa":"Mesa 4","estado":"PENDIENTE_PAGO","total":45.00,"detalles":[]}"""),
+            "/api/pagos/pedido/1" => new HttpResponseMessage(HttpStatusCode.NotFound),
             "/api/pagos/cobrar" => JsonResponse(
-                HttpStatusCode.OK,
-                """{"id":"pago-7","total":45.00,"metodoPago":"EFECTIVO","montoRecibido":50.00,"cambio":5.00}"""),
+                HttpStatusCode.Created,
+                """{"id":7,"pedidoId":1,"montoTotal":45.00,"metodoPago":"EFECTIVO","montoRecibido":50.00,"cambio":5.00,"estado":"COMPLETADO"}"""),
             _ => throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}")
         });
     });
     var controller = CrearCajaController(cliente);
 
-    var resultado = await controller.Cobrar("p1", "EFECTIVO", 50m, CancellationToken.None);
+    var resultado = await controller.Cobrar("1", "EFECTIVO", 50m, CancellationToken.None);
 
     Verificar(resultado is PartialViewResult { ViewName: "_Comprobante" }, "No se devolvió el comprobante.");
     var modelo = (ComprobanteCajaViewModel)((PartialViewResult)resultado).Model!;
     Verificar(modelo.Total == 45m && modelo.Cambio == 5m && modelo.MontoRecibido == 50m,
         "El comprobante no usa los importes de PagoDTO.");
     Verificar(solicitudes.Select(solicitud => solicitud.Ruta).SequenceEqual(
-            ["/api/pedidos/p1", "/api/pagos/pedido/p1", "/api/pagos/cobrar"]),
+            ["/api/pedidos/1", "/api/pagos/pedido/1", "/api/pagos/cobrar"]),
         "No se consultó pedido/pago antes del cobro.");
 
     var cuerpoCobro = solicitudes.Last().Cuerpo!;
@@ -1044,8 +1269,177 @@ static async Task CobroConsultaPedidoYUsaPagoDto()
     var propiedades = documento.RootElement.EnumerateObject().Select(propiedad => propiedad.Name).ToHashSet();
     Verificar(propiedades.SetEquals(["pedidoId", "metodoPago", "montoRecibido"]),
         "El cobro envió campos adicionales o incompletos.");
+    Verificar(documento.RootElement.GetProperty("pedidoId").ValueKind == JsonValueKind.Number
+        && documento.RootElement.GetProperty("pedidoId").GetInt64() == 1,
+        "El ID del pedido no se envió como Long según el contrato de la API.");
     Verificar(!cuerpoCobro.Contains("totalPedido", StringComparison.OrdinalIgnoreCase),
         "El cobro envió un total proporcionado por el navegador.");
+}
+
+static async Task CajaBuscaPedidosPorCodigo()
+{
+    foreach (var codigo in new[] { "ABC123", "ABC1234567" })
+    {
+        var solicitudes = new List<(string Ruta, string? Autorizacion)>();
+        var cliente = CrearCliente((request, _) =>
+        {
+            solicitudes.Add((
+                request.RequestUri!.AbsolutePath,
+                request.Headers.Authorization?.ToString()));
+            if (request.RequestUri.AbsolutePath == "/api/pedidos")
+            {
+                return Task.FromResult(JsonResponse(HttpStatusCode.OK, $$"""
+                    [{"id":42,"codigoCorto":"{{codigo}}","clienteOMesa":"Mesa 4","estado":"PENDIENTE_PAGO","total":45,"detalles":[]}]
+                    """));
+            }
+
+            if (request.RequestUri.AbsolutePath == "/api/pagos/pedido/42")
+            {
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.NotFound));
+            }
+
+            throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}");
+        });
+
+        var resultado = await CrearCajaController(cliente).Pedido(codigo, CancellationToken.None);
+        var modelo = (PedidoCajaViewModel)((PartialViewResult)resultado).Model!;
+
+        Verificar(modelo.Id == "42" && modelo.CodigoCorto == codigo,
+            $"No se localizó el pedido con código {codigo}.");
+        Verificar(modelo.PuedeCobrar,
+            $"No se habilitó el cobro cuando el listado confirmó que no existe un pago para {codigo}.");
+        Verificar(solicitudes.Select(solicitud => solicitud.Ruta).SequenceEqual([
+                "/api/pedidos",
+                "/api/pagos/pedido/42"
+            ])
+            && solicitudes.All(solicitud => solicitud.Autorizacion == "Bearer jwt"),
+            $"La búsqueda {codigo} no usó el listado y el pago con JWT.");
+    }
+}
+
+static async Task CajaConsultaPublicaDevuelveIdNulo()
+{
+    var cliente = CrearCliente((request, _) =>
+    {
+        Verificar(request.RequestUri!.AbsolutePath == "/api/pedidos/codigo/ABC123",
+            "La consulta pública no usó la ruta por código esperada.");
+        return Task.FromResult(JsonResponse(HttpStatusCode.OK,
+            """{"id":null,"codigoCorto":"ABC123","clienteOMesa":null,"estado":"PENDIENTE_PAGO","total":45,"detalles":[]}"""));
+    });
+
+    using var respuesta = await cliente.ObtenerPedidoPorCodigoAsync(
+        "ABC123",
+        "jwt",
+        CancellationToken.None);
+    using var documento = JsonDocument.Parse(
+        await respuesta.Content.ReadAsStringAsync());
+
+    Verificar(documento.RootElement.GetProperty("id").ValueKind == JsonValueKind.Null,
+        "El fixture de la consulta pública debe respetar que el ID se omite.");
+}
+
+static async Task CajaCodigoNoEncontrado()
+{
+    var rutas = new List<string>();
+    var cliente = CrearCliente((request, _) =>
+    {
+        rutas.Add(request.RequestUri!.AbsolutePath);
+        return Task.FromResult(JsonResponse(HttpStatusCode.OK,
+            """[{"id":42,"codigoCorto":"OTR123","clienteOMesa":"Mesa 4","estado":"PENDIENTE_PAGO","total":45,"detalles":[]}]"""));
+    });
+
+    var resultado = await CrearCajaController(cliente).Pedido(
+        "ABC123",
+        CancellationToken.None);
+    var modelo = (PedidoCajaViewModel)((PartialViewResult)resultado).Model!;
+
+    Verificar(modelo.Id == string.Empty
+        && modelo.Mensaje?.Contains("No se encontró", StringComparison.Ordinal) == true
+        && rutas.SequenceEqual(["/api/pedidos"]),
+        "Un pedido inexistente no se informó correctamente o se consultó un pago.");
+}
+
+static async Task CajaPedidoSinIdNumerico()
+{
+    var rutas = new List<string>();
+    var cliente = CrearCliente((request, _) =>
+    {
+        rutas.Add(request.RequestUri!.AbsolutePath);
+        return Task.FromResult(JsonResponse(HttpStatusCode.OK,
+            """[{"id":null,"codigoCorto":"ABC123","clienteOMesa":null,"estado":"PENDIENTE_PAGO","total":45,"detalles":[]}]"""));
+    });
+
+    var resultado = await CrearCajaController(cliente).Pedido(
+        "ABC123",
+        CancellationToken.None);
+    var modelo = (PedidoCajaViewModel)((PartialViewResult)resultado).Model!;
+
+    Verificar(modelo.Id == string.Empty
+        && modelo.Mensaje?.Contains("identificador interno", StringComparison.OrdinalIgnoreCase) == true
+        && rutas.SequenceEqual(["/api/pedidos"]),
+        "Se permitió continuar sin un ID interno válido.");
+}
+
+static async Task CajaVistaBloqueaCobroSiConsultaPagoFalla()
+{
+    var rutas = new List<string>();
+    var cliente = CrearCliente((request, _) =>
+    {
+        var ruta = request.RequestUri!.AbsolutePath;
+        rutas.Add(ruta);
+        if (ruta == "/api/pedidos")
+        {
+            return Task.FromResult(JsonResponse(HttpStatusCode.OK,
+                """[{"id":42,"codigoCorto":"ABC123","clienteOMesa":"Mesa 4","estado":"PENDIENTE_PAGO","total":45,"detalles":[]}]"""));
+        }
+
+        throw new HttpRequestException("conexión perdida");
+    });
+
+    var resultado = await CrearCajaController(cliente).Pedido(
+        "ABC123",
+        CancellationToken.None);
+    var modelo = (PedidoCajaViewModel)((PartialViewResult)resultado).Model!;
+
+    Verificar(!modelo.PuedeCobrar
+        && !string.IsNullOrWhiteSpace(modelo.MensajePago)
+        && rutas.SequenceEqual(["/api/pedidos", "/api/pagos/pedido/42"]),
+        "La vista ofreció otro cobro aunque la consulta del pago falló.");
+}
+
+static async Task CajaInformaFalloAlConsultarPedidos()
+{
+    var cliente = CrearCliente((_, _) =>
+        Task.FromException<HttpResponseMessage>(
+            new HttpRequestException("conexión perdida")));
+
+    var resultado = await CrearCajaController(cliente).Pedido(
+        "ABC123",
+        CancellationToken.None);
+    var modelo = (PedidoCajaViewModel)((PartialViewResult)resultado).Model!;
+
+    Verificar(modelo.Id == string.Empty
+        && modelo.Mensaje?.Contains("conectar", StringComparison.OrdinalIgnoreCase) == true,
+        "No se informó el fallo de conexión al consultar los pedidos.");
+}
+
+static async Task CobroRechazaIdInvalido()
+{
+    var llamadasApi = 0;
+    var cliente = CrearCliente((_, _) =>
+    {
+        llamadasApi++;
+        throw new InvalidOperationException("Un ID inválido no debe llegar a la API.");
+    });
+
+    var resultado = await CrearCajaController(cliente).Cobrar(
+        "no-es-numerico",
+        "TARJETA",
+        null,
+        CancellationToken.None);
+
+    Verificar(resultado is BadRequestObjectResult && llamadasApi == 0,
+        "Se intentó cobrar con un identificador que no es un Long positivo.");
 }
 
 static async Task CobroRechazaPagoDuplicado()
@@ -1053,16 +1447,16 @@ static async Task CobroRechazaPagoDuplicado()
     var cobros = 0;
     var cliente = CrearCliente((request, _) =>
     {
-        if (request.RequestUri!.AbsolutePath == "/api/pedidos/p1")
+        if (request.RequestUri!.AbsolutePath == "/api/pedidos/1")
         {
             return Task.FromResult(JsonResponse(HttpStatusCode.OK,
-                """{"id":"p1","estado":"PENDIENTE_PAGO","total":25}"""));
+                """{"id":1,"estado":"PENDIENTE_PAGO","total":25,"detalles":[]}"""));
         }
 
-        if (request.RequestUri.AbsolutePath == "/api/pagos/pedido/p1")
+        if (request.RequestUri.AbsolutePath == "/api/pagos/pedido/1")
         {
             return Task.FromResult(JsonResponse(HttpStatusCode.OK,
-                """{"id":"pago-1","estado":"COMPLETADO","total":25,"metodoPago":"TARJETA","cambio":0}"""));
+                """{"id":1,"pedidoId":1,"estado":"COMPLETADO","montoTotal":25,"metodoPago":"TARJETA","cambio":0}"""));
         }
 
         if (request.RequestUri.AbsolutePath == "/api/pagos/cobrar")
@@ -1073,10 +1467,92 @@ static async Task CobroRechazaPagoDuplicado()
         throw new InvalidOperationException("No se esperaba otra solicitud a la API.");
     });
 
-    var resultado = await CrearCajaController(cliente).Cobrar("p1", "TARJETA", null, CancellationToken.None);
+    var resultado = await CrearCajaController(cliente).Cobrar("1", "TARJETA", null, CancellationToken.None);
 
     Verificar(resultado is ConflictObjectResult && cobros == 0,
         "Se permitió volver a cobrar un pedido que ya tiene pago.");
+}
+
+static async Task CobroConsultaPagoAntesDeRechazarPedidoPagado()
+{
+    var rutas = new List<string>();
+    var cobros = 0;
+    var cliente = CrearCliente((request, _) =>
+    {
+        var ruta = request.RequestUri!.AbsolutePath;
+        rutas.Add(ruta);
+        if (ruta == "/api/pagos/cobrar")
+        {
+            cobros++;
+            return Task.FromResult(JsonResponse(HttpStatusCode.OK, "{}"));
+        }
+
+        return Task.FromResult(ruta switch
+        {
+            "/api/pedidos/1" => JsonResponse(HttpStatusCode.OK,
+                """{"id":1,"estado":"RECIBIDO","total":25,"detalles":[]}"""),
+            "/api/pagos/pedido/1" => JsonResponse(HttpStatusCode.OK,
+                """{"id":1,"pedidoId":1,"estado":"COMPLETADO","montoTotal":25,"metodoPago":"TARJETA","cambio":0}"""),
+            _ => throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}")
+        });
+    });
+
+    var resultado = await CrearCajaController(cliente).Cobrar("1", "TARJETA", null, CancellationToken.None);
+
+    Verificar(resultado is ConflictObjectResult && cobros == 0,
+        "Se permitió un segundo cobro después de encontrar el pago existente.");
+    Verificar(rutas.SequenceEqual(["/api/pedidos/1", "/api/pagos/pedido/1"]),
+        "No se consultó el pago existente antes de rechazar el pedido ya pagado.");
+}
+
+static async Task CobroBloqueaSiConsultaPagoFalla()
+{
+    foreach (var tipoFallo in new[] { "servidor", "desconexion", "json" })
+    {
+        var rutas = new List<string>();
+        var cobros = 0;
+        var cliente = CrearCliente((request, _) =>
+        {
+            var ruta = request.RequestUri!.AbsolutePath;
+            rutas.Add(ruta);
+            if (ruta == "/api/pedidos/1")
+            {
+                return Task.FromResult(JsonResponse(HttpStatusCode.OK,
+                    """{"id":1,"estado":"PENDIENTE_PAGO","total":25,"detalles":[]}"""));
+            }
+
+            if (ruta == "/api/pagos/pedido/1")
+            {
+                return tipoFallo switch
+                {
+                    "servidor" => Task.FromResult(JsonResponse(
+                        HttpStatusCode.InternalServerError,
+                        """{"mensaje":"No se pudo consultar el pago."}""")),
+                    "desconexion" => Task.FromException<HttpResponseMessage>(
+                        new HttpRequestException("conexión perdida")),
+                    _ => Task.FromResult(JsonResponse(HttpStatusCode.OK, """{"id":"""))
+                };
+            }
+
+            if (ruta == "/api/pagos/cobrar")
+            {
+                cobros++;
+            }
+
+            throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}");
+        });
+
+        var resultado = await CrearCajaController(cliente).Cobrar(
+            "1",
+            "TARJETA",
+            null,
+            CancellationToken.None);
+
+        Verificar(resultado is ObjectResult { StatusCode: 502 }
+            && cobros == 0
+            && rutas.SequenceEqual(["/api/pedidos/1", "/api/pagos/pedido/1"]),
+            $"Se permitió otro cobro cuando la consulta del pago falló ({tipoFallo}).");
+    }
 }
 
 static async Task CobroMuestraDuplicadoDeApi()
@@ -1084,15 +1560,15 @@ static async Task CobroMuestraDuplicadoDeApi()
     var cliente = CrearCliente((request, _) =>
         Task.FromResult(request.RequestUri!.AbsolutePath switch
         {
-            "/api/pedidos/p1" => JsonResponse(HttpStatusCode.OK,
-                """{"id":"p1","estado":"PENDIENTE_PAGO","total":25}"""),
-            "/api/pagos/pedido/p1" => new HttpResponseMessage(HttpStatusCode.NotFound),
+            "/api/pedidos/1" => JsonResponse(HttpStatusCode.OK,
+                """{"id":1,"estado":"PENDIENTE_PAGO","total":25,"detalles":[]}"""),
+            "/api/pagos/pedido/1" => new HttpResponseMessage(HttpStatusCode.NotFound),
             "/api/pagos/cobrar" => JsonResponse(HttpStatusCode.Conflict,
                 """{"estado":409,"mensaje":"El pedido ya tiene un pago registrado.","fecha":"2026-11-18"}"""),
             _ => throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}")
         }));
 
-    var resultado = await CrearCajaController(cliente).Cobrar("p1", "TARJETA", null, CancellationToken.None);
+    var resultado = await CrearCajaController(cliente).Cobrar("1", "TARJETA", null, CancellationToken.None);
 
     Verificar(resultado is ObjectResult { StatusCode: 409 },
         "No se conservó el estado de conflicto que devolvió la API.");
@@ -1106,15 +1582,31 @@ static async Task CobroValidaMontoContraTotalReal()
 {
     var cliente = CrearCliente((request, _) =>
     {
-        Verificar(request.RequestUri!.AbsolutePath == "/api/pedidos/p1",
+        Verificar(request.RequestUri!.AbsolutePath == "/api/pedidos/1",
             "La validación de efectivo debe consultar primero el pedido.");
         return Task.FromResult(JsonResponse(HttpStatusCode.OK,
-            """{"id":"p1","estado":"PENDIENTE_PAGO","total":80}"""));
+            """{"id":1,"estado":"PENDIENTE_PAGO","total":80,"detalles":[]}"""));
     });
 
-    var resultado = await CrearCajaController(cliente).Cobrar("p1", "EFECTIVO", 50m, CancellationToken.None);
+    var resultado = await CrearCajaController(cliente).Cobrar("1", "EFECTIVO", 50m, CancellationToken.None);
 
     Verificar(resultado is BadRequestObjectResult, "Se aceptó un monto menor al total real.");
+}
+
+static async Task ReembolsoRechazaMotivoLargo()
+{
+    var llamadasApi = 0;
+    var cliente = CrearCliente((_, _) =>
+    {
+        llamadasApi++;
+        throw new InvalidOperationException("Un motivo demasiado largo no debe llegar a la API.");
+    });
+
+    var resultado = await CrearCajaController(cliente)
+        .Reembolsar("pago-1", new string('x', 256), CancellationToken.None);
+
+    Verificar(resultado is BadRequestObjectResult && llamadasApi == 0,
+        "Se aceptó un motivo superior a 255 caracteres o se envió a la API.");
 }
 
 static async Task ProductoRechazaCategoriaInvalida()
@@ -1379,6 +1871,24 @@ static async Task LoginDistingueErrorServidor()
     Verificar(!sesion.TryGetValue("Token", out _), "No se limpió la sesión al iniciar sesión.");
 }
 
+static async Task LoginInformaLimiteDeIntentos()
+{
+    var cliente = CrearCliente((_, _) => Task.FromResult(
+        new HttpResponseMessage(HttpStatusCode.TooManyRequests)));
+    var controller = new AccountController(cliente);
+    PrepararController(controller, new TestSession());
+
+    await controller.Login(
+        new LoginViewModel { Correo = "caja@example.com", Clave = "clave" },
+        CancellationToken.None);
+
+    var errores = controller.ModelState.Values.SelectMany(valor => valor.Errors)
+        .Select(error => error.ErrorMessage);
+    Verificar(controller.ViewBag.ErrorLogin is null
+        && errores.Any(error => error.Contains("límite de intentos", StringComparison.OrdinalIgnoreCase)),
+        "La respuesta 429 se mostró como credenciales incorrectas o sin explicación.");
+}
+
 static async Task LoginValidaDtoYLimpiaSesion()
 {
     var cliente = CrearCliente((_, _) => Task.FromResult(JsonResponse(
@@ -1452,6 +1962,31 @@ static Task RequireRoleRedirigeSinSesion()
     Verificar(contextoSesionInvalida.Result is RedirectToActionResult
         && !sesionInvalida.TryGetValue("Token", out _),
         "Una sesión con rol inválido no se limpió ni redirigió al login.");
+    return Task.CompletedTask;
+}
+
+static Task RequireRoleRedirigeConTokenExpirado()
+{
+    var payload = Convert.ToBase64String(Encoding.UTF8.GetBytes(
+        $$"""{"exp":{{DateTimeOffset.UtcNow.AddMinutes(-1).ToUnixTimeSeconds()}}}"""))
+        .TrimEnd('=')
+        .Replace('+', '-')
+        .Replace('/', '_');
+    var token = $"header.{payload}.signature";
+    var sesion = new TestSession(("Token", token), ("Rol", "CAJERO"));
+    var controller = new CajaController(CrearCliente((_, _) =>
+        throw new InvalidOperationException("No se esperaba una llamada a la API.")));
+    var contexto = CrearFiltroContexto(controller, sesion);
+
+    new RequireRoleAttribute("CAJERO", "ADMINISTRADOR").OnActionExecuting(contexto);
+
+    Verificar(contexto.Result is RedirectToActionResult
+        {
+            ActionName: "Login",
+            ControllerName: "Account"
+        }
+        && !sesion.TryGetValue("Token", out _),
+        "Un JWT expirado no limpió la sesión ni redirigió al login.");
     return Task.CompletedTask;
 }
 
@@ -1554,11 +2089,11 @@ static string JsonReserva(DateOnly? fecha = null, string estado = "PENDIENTE") =
         numeroMesa = 8,
         estado,
         observaciones = "Silla infantil",
-        fechaCreacion = DateTimeOffset.UtcNow
+        fechaCreacion = DateTime.SpecifyKind(DateTime.UtcNow, DateTimeKind.Unspecified)
     });
 
 static string JsonMesas() => """
-    [{"id":12,"numero":8,"capacidad":4,"activa":true,"fechaCreacion":"2026-01-02T03:04:05Z"}]
+    [{"id":12,"numero":8,"capacidad":4,"activa":true,"fechaCreacion":"2026-01-02T03:04:05"}]
     """;
 
 static void AgregarValidaciones(Controller controller, object modelo)

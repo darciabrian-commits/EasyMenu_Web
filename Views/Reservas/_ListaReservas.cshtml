@@ -33,7 +33,7 @@ else
                     <tr>
                         <td>@reserva.FechaReserva.ToString("dd/MM/yyyy")</td>
                         <td>@reserva.HoraReserva.ToString("HH:mm")</td>
-                        <td>Mesa @reserva.NumeroMesa</td>
+                        <td>Mesa @(reserva.NumeroMesa?.ToString() ?? "—")</td>
                         <td>@reserva.CantidadPersonas</td>
                         @if (Model.MostrarDatosCliente)
                         {
@@ -47,8 +47,11 @@ else
                                    asp-controller="Reservas" asp-action="Detalle" asp-route-id="@reserva.Id">Detalles</a>
                                 @if (Model.PuedeGestionar)
                                 {
-                                    <a class="btn btn-sm btn-outline-secondary"
-                                       asp-controller="Reservas" asp-action="Editar" asp-route-id="@reserva.Id">Editar</a>
+                                    @if (reserva.Estado != "ATENDIDA")
+                                    {
+                                        <a class="btn btn-sm btn-outline-secondary"
+                                           asp-controller="Reservas" asp-action="Editar" asp-route-id="@reserva.Id">Editar</a>
+                                    }
                                     @if (reserva.Estado == "PENDIENTE")
                                     {
                                         <form asp-controller="Reservas" asp-action="CambiarEstado" method="post">
@@ -62,6 +65,19 @@ else
                                         <form asp-controller="Reservas" asp-action="Atender" method="post">
                                             <input type="hidden" name="id" value="@reserva.Id" />
                                             <button class="btn btn-sm btn-outline-success" type="submit">Marcar atendida</button>
+                                        </form>
+                                    }
+                                    @if (reserva.Estado == "CANCELADA")
+                                    {
+                                        <form asp-controller="Reservas" asp-action="CambiarEstado" method="post">
+                                            <input type="hidden" name="id" value="@reserva.Id" />
+                                            <input type="hidden" name="estado" value="PENDIENTE" />
+                                            <button class="btn btn-sm btn-outline-success" type="submit">Reactivar pendiente</button>
+                                        </form>
+                                        <form asp-controller="Reservas" asp-action="CambiarEstado" method="post">
+                                            <input type="hidden" name="id" value="@reserva.Id" />
+                                            <input type="hidden" name="estado" value="CONFIRMADA" />
+                                            <button class="btn btn-sm btn-outline-success" type="submit">Reactivar confirmada</button>
                                         </form>
                                     }
                                     @if (reserva.Estado is "PENDIENTE" or "CONFIRMADA")
