@@ -70,6 +70,17 @@ await Ejecutar("el cobro se bloquea si no se puede determinar el pago existente"
 await Ejecutar("el cobro muestra el rechazo de duplicado de la API", CobroMuestraDuplicadoDeApi);
 await Ejecutar("el cobro valida efectivo contra el total real", CobroValidaMontoContraTotalReal);
 await Ejecutar("el reembolso rechaza motivos que superan 255 caracteres", ReembolsoRechazaMotivoLargo);
+await Ejecutar("HU-13 autoriza cocina y administración y protege caja", ReembolsoPorProductoFaltanteProtegeRoles);
+await Ejecutar("HU-13 envía detallePedidoId y conserva los campos del contrato", SolicitudReembolsoUsaDetalleReal);
+await Ejecutar("HU-13 valida identificadores, confirmación y motivos", SolicitudReembolsoValidaEntrada);
+await Ejecutar("HU-13 bloquea solicitudes repetidas", SolicitudReembolsoBloqueaDuplicados);
+await Ejecutar("HU-13 conserva errores HTTP y consulta antes de enviar", SolicitudReembolsoConservaErroresApi);
+await Ejecutar("HU-13 reconcilia solicitudes ambiguas sin reenviar", SolicitudReembolsoResuelveResultadoAmbiguo);
+await Ejecutar("Caja recupera solicitudes pendientes desde la API", SolicitudesReembolsoSeRecuperanDesdeApi);
+await Ejecutar("pagos históricos aceptan metadatos HU-13 nulos", PagoHistoricoAceptaMetadatosNulos);
+await Ejecutar("Caja confirma la resolución con el DTO real", ReembolsoConfirmaEstadoFinal);
+await Ejecutar("Caja reconcilia respuestas ambiguas antes de repetir", ReembolsoResuelveResultadoAmbiguo);
+await Ejecutar("Cocina muestra solicitudes pendientes y bloquea su avance", CocinaBloqueaPedidosPendientesReembolso);
 await Ejecutar("la caja informa respuestas 429 de la API", CajaInformaLimiteDeSolicitudes);
 await Ejecutar("productos rechaza categorías manipuladas sin llamar a la API", ProductoRechazaCategoriaInvalida);
 await Ejecutar("el login diferencia error del servidor de credenciales incorrectas", LoginDistingueErrorServidor);
@@ -1609,6 +1620,429 @@ static async Task ReembolsoRechazaMotivoLargo()
         "Se aceptó un motivo superior a 255 caracteres o se envió a la API.");
 }
 
+static Task ReembolsoPorProductoFaltanteProtegeRoles()
+{
+    var permisosCocina = (RequireRoleAttribute?)Attribute.GetCustomAttribute(
+        typeof(CocinaController),
+        typeof(RequireRoleAttribute));
+    var permisosCaja = (RequireRoleAttribute?)Attribute.GetCustomAttribute(
+        typeof(CajaController),
+        typeof(RequireRoleAttribute));
+    var permisosAdmin = (RequireRoleAttribute?)Attribute.GetCustomAttribute(
+        typeof(AdminController),
+        typeof(RequireRoleAttribute));
+    Verificar(permisosCocina is not null && permisosCaja is not null && permisosAdmin is not null,
+        "Falta la protección por rol de uno de los controladores HU-13.");
+
+    foreach (var (atributo, rolesPermitidos, rolesProhibidos) in new[]
+             {
+                 (permisosCocina!, new[] { "COCINA", "ADMINISTRADOR" }, new[] { "CAJERO" }),
+                 (permisosCaja!, new[] { "CAJERO", "ADMINISTRADOR" }, new[] { "COCINA" }),
+                 (permisosAdmin!, new[] { "ADMINISTRADOR" }, new[] { "CAJERO", "COCINA" })
+             })
+    {
+        foreach (var rol in rolesPermitidos)
+        {
+            var contexto = CrearFiltroContexto(
+                new CocinaController(CrearCliente((_, _) => throw new InvalidOperationException())),
+                new TestSession(("Token", "jwt"), ("Rol", rol)));
+            atributo.OnActionExecuting(contexto);
+            Verificar(contexto.Result is null, $"El rol {rol} no recibió el permiso esperado.");
+        }
+
+        foreach (var rol in rolesProhibidos)
+        {
+            var contexto = CrearFiltroContexto(
+                new CocinaController(CrearCliente((_, _) => throw new InvalidOperationException())),
+                new TestSession(("Token", "jwt"), ("Rol", rol)));
+            atributo.OnActionExecuting(contexto);
+            Verificar(contexto.Result is StatusCodeResult { StatusCode: StatusCodes.Status403Forbidden },
+                $"El rol {rol} no fue rechazado.");
+        }
+    }
+
+    foreach (var (tipo, accion) in new[]
+             {
+                 (typeof(CocinaController), nameof(CocinaController.SolicitarReembolso)),
+                 (typeof(CajaController), nameof(CajaController.Reembolsar))
+             })
+    {
+        var metodo = tipo.GetMethod(accion)!;
+        Verificar(Attribute.IsDefined(metodo, typeof(HttpPostAttribute), inherit: false)
+            && Attribute.IsDefined(metodo, typeof(ValidateAntiForgeryTokenAttribute), inherit: false),
+            $"La acción {tipo.Name}.{accion} no está protegida con POST y antiforgery.");
+    }
+
+    Verificar(!typeof(CocinaController).GetMethods().Any(metodo => metodo.Name == "Cobrar"),
+        "Cocina recibió una acción de cobro.");
+    return Task.CompletedTask;
+}
+
+static async Task SolicitudReembolsoUsaDetalleReal()
+{
+    var solicitudes = new List<(string Ruta, string? Autorizacion, string? Cuerpo)>();
+    var cliente = CrearCliente((request, cancellationToken) =>
+    {
+        var ruta = request.RequestUri!.AbsolutePath;
+        var cuerpo = request.Content?.ReadAsStringAsync(cancellationToken).GetAwaiter().GetResult();
+        solicitudes.Add((ruta, request.Headers.Authorization?.ToString(), cuerpo));
+        return Task.FromResult(ruta switch
+        {
+            "/api/pedidos/42" => JsonResponse(HttpStatusCode.OK, """
+                {"id":42,"codigoCorto":"ABC123","estado":"RECIBIDO","detalles":[
+                  {"id":81,"productoId":7,"productoNombre":"Hamburguesa","cantidad":2,"precioUnitario":12.5,"subtotal":25,"notas":null}
+                ]}
+                """),
+            "/api/pedidos/42/solicitar-reembolso" => JsonResponse(HttpStatusCode.OK, """
+                {"pedidoId":42,"detallePedidoId":81,"estadoPedido":"PENDIENTE_REEMBOLSO","estadoPago":"COMPLETADO","motivo":"Producto agotado","solicitadoPor":"cocina@easymenu.com","fechaSolicitud":"2026-12-02T18:00:00"}
+                """),
+            _ => throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}")
+        });
+    });
+
+    var resultado = await CrearCocinaController(cliente).SolicitarReembolso(
+        "42", "81", "  Producto agotado  ", true, CancellationToken.None);
+
+    Verificar(resultado is OkObjectResult, "No se aceptó una solicitud válida de reembolso.");
+    Verificar(solicitudes.Select(solicitud => solicitud.Ruta).SequenceEqual([
+            "/api/pedidos/42",
+            "/api/pedidos/42/solicitar-reembolso"
+        ])
+        && solicitudes.All(solicitud => solicitud.Autorizacion == "Bearer jwt"),
+        "La solicitud no consultó el pedido antes del POST autenticado.");
+    using var documento = JsonDocument.Parse(solicitudes[1].Cuerpo!);
+    var propiedades = documento.RootElement.EnumerateObject()
+        .Select(propiedad => propiedad.Name).ToHashSet(StringComparer.Ordinal);
+    Verificar(propiedades.SetEquals(["detallePedidoId", "motivo"]),
+        "El cuerpo no coincide exactamente con SolicitarReembolsoRequestDTO.");
+    Verificar(documento.RootElement.GetProperty("detallePedidoId").GetInt64() == 81
+        && documento.RootElement.GetProperty("detallePedidoId").GetInt64() != 7
+        && documento.RootElement.GetProperty("motivo").GetString() == "Producto agotado",
+        "Se envió productoId en vez de detalles[].id o no se normalizó el motivo.");
+}
+
+static async Task SolicitudReembolsoValidaEntrada()
+{
+    foreach (var (pedidoId, detalleId, motivo, confirmacion) in new[]
+             {
+                 ("42", "81", "   ", true),
+                 ("42", "81", new string('x', 256), true),
+                 ("0", "81", "Motivo", true),
+                 ("42", "0", "Motivo", true),
+                 ("42", "81", "Motivo", false)
+             })
+    {
+        var llamadasApi = 0;
+        var cliente = CrearCliente((_, _) =>
+        {
+            llamadasApi++;
+            throw new InvalidOperationException("La entrada inválida no debe llegar a la API.");
+        });
+        var resultado = await CrearCocinaController(cliente).SolicitarReembolso(
+            pedidoId, detalleId, motivo, confirmacion, CancellationToken.None);
+        Verificar(resultado is BadRequestObjectResult && llamadasApi == 0,
+            "Se envió una solicitud con un identificador, motivo o confirmación inválidos.");
+    }
+
+    var intentoPost = false;
+    var clienteDetalleAjeno = CrearCliente((request, _) =>
+    {
+        if (request.RequestUri!.AbsolutePath == "/api/pedidos/42")
+        {
+            return Task.FromResult(JsonResponse(HttpStatusCode.OK, """
+            {"id":42,"estado":"RECIBIDO","detalles":[{"id":81,"productoId":7}]}
+            """));
+        }
+
+        intentoPost = true;
+        throw new InvalidOperationException("No se debe enviar productoId como detallePedidoId.");
+    });
+    var detalleAjeno = await CrearCocinaController(clienteDetalleAjeno).SolicitarReembolso(
+        "42", "7", "Motivo", true, CancellationToken.None);
+    Verificar(detalleAjeno is BadRequestObjectResult && !intentoPost,
+        "Se aceptó productoId como si fuera el ID de un detalle perteneciente al pedido.");
+}
+
+static async Task SolicitudReembolsoBloqueaDuplicados()
+{
+    var posteos = 0;
+    var clientePendiente = CrearCliente((request, _) =>
+    {
+        if (request.RequestUri!.AbsolutePath != "/api/pedidos/42")
+        {
+            posteos++;
+            throw new InvalidOperationException("No se debe reenviar un pedido pendiente.");
+        }
+
+        return Task.FromResult(JsonResponse(HttpStatusCode.OK, """
+            {"id":42,"estado":"PENDIENTE_REEMBOLSO","detalles":[{"id":81,"productoId":7}]}
+            """));
+    });
+    var pendiente = await CrearCocinaController(clientePendiente).SolicitarReembolso(
+        "42", "81", "Motivo", true, CancellationToken.None);
+    Verificar(pendiente is ConflictObjectResult && posteos == 0,
+        "Se permitió repetir una solicitud para un pedido pendiente.");
+
+    var clienteConflictoApi = CrearCliente((request, _) =>
+        Task.FromResult(request.RequestUri!.AbsolutePath switch
+        {
+            "/api/pedidos/42" => JsonResponse(HttpStatusCode.OK, """
+                {"id":42,"estado":"RECIBIDO","detalles":[{"id":81,"productoId":7}]}
+                """),
+            "/api/pedidos/42/solicitar-reembolso" => JsonResponse(HttpStatusCode.Conflict,
+                """{"estado":409,"mensaje":"El pedido ya tiene una solicitud de reembolso.","fecha":"2026-12-02"}"""),
+            _ => throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}")
+        }));
+    var conflicto = await CrearCocinaController(clienteConflictoApi).SolicitarReembolso(
+        "42", "81", "Motivo", true, CancellationToken.None);
+    Verificar(conflicto is ObjectResult { StatusCode: 409 },
+        "No se conservó el conflicto por solicitud duplicada de la API.");
+}
+
+static async Task SolicitudReembolsoConservaErroresApi()
+{
+    foreach (var estadoHttp in new[] { HttpStatusCode.BadRequest, HttpStatusCode.NotFound, HttpStatusCode.TooManyRequests })
+    {
+        var cliente = CrearCliente((request, _) =>
+            Task.FromResult(request.RequestUri!.AbsolutePath switch
+            {
+                "/api/pedidos/42" => JsonResponse(HttpStatusCode.OK, """
+                    {"id":42,"estado":"RECIBIDO","detalles":[{"id":81,"productoId":7}]}
+                    """),
+                "/api/pedidos/42/solicitar-reembolso" => JsonResponse(estadoHttp,
+                    """{"estado":400,"mensaje":"Error HU-13.","fecha":"2026-12-02"}"""),
+                _ => throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}")
+            }));
+
+        var resultado = await CrearCocinaController(cliente).SolicitarReembolso(
+            "42", "81", "Motivo", true, CancellationToken.None);
+        Verificar(resultado is ObjectResult salida && salida.StatusCode == (int)estadoHttp,
+            $"No se preservó el HTTP {(int)estadoHttp} de la API.");
+    }
+
+    var llamadaPost = false;
+    var clienteSinConsulta = CrearCliente((request, _) =>
+    {
+        if (request.RequestUri!.AbsolutePath == "/api/pedidos/42")
+        {
+            throw new HttpRequestException("conexión perdida antes del POST");
+        }
+
+        llamadaPost = true;
+        throw new InvalidOperationException("No se debe enviar sin verificar el pedido.");
+    });
+    var noEnviada = await CrearCocinaController(clienteSinConsulta).SolicitarReembolso(
+        "42", "81", "Motivo", true, CancellationToken.None);
+    Verificar(noEnviada is ObjectResult { StatusCode: 503 } && !llamadaPost,
+        "Se intentó enviar la solicitud sin consultar primero el pedido.");
+}
+
+static async Task SolicitudReembolsoResuelveResultadoAmbiguo()
+{
+    foreach (var (estadoVerificado, seEsperaExito) in new[]
+             {
+                 ("PENDIENTE_REEMBOLSO", true),
+                 ("RECIBIDO", false)
+             })
+    {
+        var rutas = new List<string>();
+        var cliente = CrearCliente((request, _) =>
+        {
+            var ruta = request.RequestUri!.AbsolutePath;
+            rutas.Add(ruta);
+            return Task.FromResult(ruta switch
+            {
+                "/api/pedidos/42" when rutas.Count == 1 => JsonResponse(HttpStatusCode.OK, """
+                    {"id":42,"estado":"RECIBIDO","detalles":[{"id":81,"productoId":7}]}
+                    """),
+                "/api/pedidos/42/solicitar-reembolso" =>
+                    throw new HttpRequestException("respuesta perdida"),
+                "/api/pedidos/42" => JsonResponse(HttpStatusCode.OK,
+                    $$"""{"id":42,"estado":"{{estadoVerificado}}","detalles":[{"id":81,"productoId":7}]}"""),
+                _ => throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}")
+            });
+        });
+
+        var resultado = await CrearCocinaController(cliente).SolicitarReembolso(
+            "42", "81", "Motivo", true, CancellationToken.None);
+        Verificar(seEsperaExito
+                ? resultado is OkObjectResult
+                : resultado is ObjectResult { StatusCode: 503 },
+            "La solicitud ambigua no se reconcilió con el estado del pedido.");
+        Verificar(rutas.SequenceEqual([
+                "/api/pedidos/42",
+                "/api/pedidos/42/solicitar-reembolso",
+                "/api/pedidos/42"
+            ]),
+            "No se consultó el pedido después de perder la respuesta o se reenvió la solicitud.");
+    }
+}
+
+static async Task SolicitudesReembolsoSeRecuperanDesdeApi()
+{
+    var rutas = new List<string>();
+    var autorizaciones = new List<string?>();
+    var cliente = CrearCliente((request, _) =>
+    {
+        var ruta = request.RequestUri!.AbsolutePath;
+        rutas.Add(ruta);
+        autorizaciones.Add(request.Headers.Authorization?.ToString());
+        return Task.FromResult(ruta switch
+        {
+            "/api/pagos" => JsonResponse(HttpStatusCode.OK, """
+                [
+                  {"id":15,"pedidoId":42,"clienteOMesa":"Mesa 4","montoTotal":25.0,"estado":"COMPLETADO","estadoPedido":"PENDIENTE_REEMBOLSO","fechaHora":"2026-12-02T18:00:00","motivoReembolso":null,"detalleFaltanteId":81,"productoFaltanteId":7,"productoFaltanteNombre":"Hamburguesa","motivoSolicitudReembolso":"Producto agotado","solicitadoPor":"cocina@easymenu.com","fechaSolicitudReembolso":"2026-12-02T18:01:00"},
+                  {"id":16,"pedidoId":43,"montoTotal":9.0,"estado":"COMPLETADO","estadoPedido":"RECIBIDO","productoFaltanteNombre":null}
+                ]
+                """),
+            "/api/pedidos/42" => JsonResponse(HttpStatusCode.OK,
+                """{"id":42,"codigoCorto":"ABC123","estado":"PENDIENTE_REEMBOLSO","detalles":[]}"""),
+            _ => throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}")
+        });
+    });
+
+    foreach (var rol in new[] { "CAJERO", "ADMINISTRADOR" })
+    {
+        var resultado = await CrearCajaController(cliente, rol).SolicitudesReembolso(CancellationToken.None);
+        var modelo = (SolicitudesReembolsoViewModel)((PartialViewResult)resultado).Model!;
+        Verificar(modelo.Solicitudes.Count == 1
+            && modelo.Solicitudes[0].PagoId == "15"
+            && modelo.Solicitudes[0].CodigoPedido == "ABC123"
+            && modelo.Solicitudes[0].ProductoFaltante == "Hamburguesa"
+            && modelo.Solicitudes[0].Responsable == "cocina@easymenu.com"
+            && modelo.Solicitudes[0].ImporteTotal == 25m
+            && modelo.Solicitudes[0].EstadoPago == "COMPLETADO",
+            "La bandeja no reconstruyó los datos de solicitud desde GET /pagos.");
+    }
+
+    Verificar(rutas.Count(ruta => ruta == "/api/pagos") == 2
+        && rutas.Count(ruta => ruta == "/api/pedidos/42") == 2
+        && autorizaciones.All(autorizacion => autorizacion == "Bearer jwt"),
+        "La bandeja dependió de estado local o no consultó con JWT tras reinicializar el controlador.");
+}
+
+static async Task PagoHistoricoAceptaMetadatosNulos()
+{
+    var cliente = CrearCliente((request, _) =>
+        Task.FromResult(request.RequestUri!.AbsolutePath switch
+        {
+            "/api/pedidos" => JsonResponse(HttpStatusCode.OK, """
+                [{"id":42,"codigoCorto":"ABC123","clienteOMesa":"Mesa 4","estado":"RECIBIDO","total":25,"detalles":[]}]
+                """),
+            "/api/pagos/pedido/42" => JsonResponse(HttpStatusCode.OK, """
+                {"id":15,"pedidoId":42,"clienteOMesa":"Mesa 4","montoTotal":25,"estado":"COMPLETADO","estadoPedido":"RECIBIDO","metodoPago":"TARJETA","detalleFaltanteId":null,"productoFaltanteId":null,"productoFaltanteNombre":null,"motivoSolicitudReembolso":null,"solicitadoPor":null,"fechaSolicitudReembolso":null}
+                """),
+            _ => throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}")
+        }));
+
+    var resultado = await CrearCajaController(cliente).Pedido("ABC123", CancellationToken.None);
+    var modelo = (PedidoCajaViewModel)((PartialViewResult)resultado).Model!;
+    Verificar(modelo.Pago is { Estado: "COMPLETADO", ProductoFaltanteNombre: null,
+            MotivoSolicitudReembolso: null, SolicitadoPor: null, FechaSolicitudReembolso: null },
+        "Un PagoDTO histórico con metadatos HU-13 nulos no se procesó de forma compatible.");
+}
+
+static async Task ReembolsoConfirmaEstadoFinal()
+{
+    var rutas = new List<string>();
+    var cliente = CrearCliente((request, _) =>
+    {
+        rutas.Add($"{request.Method} {request.RequestUri!.PathAndQuery}");
+        return Task.FromResult(request.RequestUri!.AbsolutePath switch
+        {
+            "/api/pagos/15" => JsonResponse(HttpStatusCode.OK,
+                """{"id":15,"estado":"COMPLETADO","estadoPedido":"PENDIENTE_REEMBOLSO"}"""),
+            "/api/pagos/15/reembolsar" => JsonResponse(HttpStatusCode.OK, """
+                {"id":15,"pedidoId":42,"montoTotal":25,"estado":"REEMBOLSADO","estadoPedido":"REEMBOLSADO","motivoReembolso":"Producto agotado","detalleFaltanteId":81,"productoFaltanteNombre":"Hamburguesa","motivoSolicitudReembolso":"Producto agotado","solicitadoPor":"cocina@easymenu.com","fechaSolicitudReembolso":"2026-12-02T18:01:00"}
+                """),
+            _ => throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}")
+        });
+    });
+
+    var resultado = await CrearCajaController(cliente).Reembolsar(
+        "15", "Producto agotado", CancellationToken.None);
+
+    Verificar(resultado is OkObjectResult
+        && rutas[0] == "GET /api/pagos/15"
+        && rutas[1].StartsWith("PATCH /api/pagos/15/reembolsar?motivo=", StringComparison.Ordinal),
+        "No se consultó el pago ni se usó la ruta de resolución existente.");
+    var mensaje = ((OkObjectResult)resultado).Value!.GetType().GetProperty("mensaje")!.GetValue(
+        ((OkObjectResult)resultado).Value) as string;
+    Verificar(mensaje?.Contains("confirmado por el servidor", StringComparison.OrdinalIgnoreCase) == true,
+        "La interfaz declaró éxito sin estado final confirmado por el backend.");
+}
+
+static async Task ReembolsoResuelveResultadoAmbiguo()
+{
+    foreach (var (estadoVerificado, seEsperaExito) in new[]
+             {
+                 ("REEMBOLSADO", true),
+                 ("COMPLETADO", false)
+             })
+    {
+        var rutas = new List<string>();
+        var cliente = CrearCliente((request, _) =>
+        {
+            var ruta = request.RequestUri!.AbsolutePath;
+            rutas.Add(ruta);
+            return Task.FromResult(ruta switch
+            {
+                "/api/pagos/15" when rutas.Count == 1 => JsonResponse(HttpStatusCode.OK,
+                    """{"id":15,"estado":"COMPLETADO","estadoPedido":"PENDIENTE_REEMBOLSO"}"""),
+                "/api/pagos/15/reembolsar" => throw new HttpRequestException("respuesta perdida"),
+                "/api/pagos/15" => JsonResponse(HttpStatusCode.OK,
+                    $$"""{"id":15,"estado":"{{estadoVerificado}}","estadoPedido":"{{(estadoVerificado == "REEMBOLSADO" ? "REEMBOLSADO" : "PENDIENTE_REEMBOLSO")}}"}"""),
+                _ => throw new InvalidOperationException($"Ruta inesperada: {request.RequestUri}")
+            });
+        });
+
+        var resultado = await CrearCajaController(cliente).Reembolsar(
+            "15", "Resolución HU-13", CancellationToken.None);
+        Verificar(seEsperaExito
+                ? resultado is OkObjectResult
+                : resultado is ObjectResult { StatusCode: 503 },
+            "La respuesta ambigua se declaró completada sin verificar los estados finales.");
+        Verificar(rutas.SequenceEqual([
+                "/api/pagos/15",
+                "/api/pagos/15/reembolsar",
+                "/api/pagos/15"
+            ]),
+            "El cliente reintentó el PATCH o no consultó el pago tras perder la respuesta.");
+    }
+}
+
+static async Task CocinaBloqueaPedidosPendientesReembolso()
+{
+    var cliente = CrearCliente((request, _) =>
+    {
+        var ruta = request.RequestUri!.AbsolutePath;
+        if (ruta.StartsWith("/api/pedidos/estado/", StringComparison.Ordinal))
+        {
+            return Task.FromResult(JsonResponse(HttpStatusCode.OK,
+                ruta.EndsWith("PENDIENTE_REEMBOLSO", StringComparison.Ordinal)
+                    ? """[{"id":42,"codigoCorto":"ABC123","estado":"PENDIENTE_REEMBOLSO","detalles":[{"id":81,"productoId":7,"productoNombre":"Hamburguesa","cantidad":1}]}]"""
+                    : "[]"));
+        }
+
+        if (ruta == "/api/pedidos/42")
+        {
+            return Task.FromResult(JsonResponse(HttpStatusCode.OK,
+                """{"id":42,"estado":"PENDIENTE_REEMBOLSO","detalles":[{"id":81,"productoId":7}]}"""));
+        }
+
+        throw new InvalidOperationException($"No se debe avanzar un pedido pendiente: {request.RequestUri}");
+    });
+
+    var controller = CrearCocinaController(cliente);
+    var tablero = await controller.Tablero(CancellationToken.None);
+    var modelo = (TableroCocinaViewModel)((PartialViewResult)tablero).Model!;
+    Verificar(modelo.PendientesReembolso.Count == 1 && modelo.PendientesReembolso[0].Id == "42",
+        "El tablero de Cocina no muestra los pedidos pendientes de reembolso.");
+    var resultado = await controller.CambiarEstado("42", "LISTO", "ENTREGADO", CancellationToken.None);
+    Verificar(resultado is ConflictObjectResult,
+        "Cocina pudo realizar una acción normal sobre un pedido pendiente de reembolso.");
+}
+
 static async Task ProductoRechazaCategoriaInvalida()
 {
     var llamadasApi = 0;
@@ -2023,10 +2457,17 @@ static EasyMenuApiClient CrearCliente(
     });
 }
 
-static CajaController CrearCajaController(EasyMenuApiClient cliente)
+static CajaController CrearCajaController(EasyMenuApiClient cliente, string rol = "CAJERO")
 {
     var controller = new CajaController(cliente);
-    PrepararController(controller, new TestSession(("Token", "jwt"), ("Rol", "CAJERO")));
+    PrepararController(controller, new TestSession(("Token", "jwt"), ("Rol", rol)));
+    return controller;
+}
+
+static CocinaController CrearCocinaController(EasyMenuApiClient cliente, string rol = "COCINA")
+{
+    var controller = new CocinaController(cliente);
+    PrepararController(controller, new TestSession(("Token", "jwt"), ("Rol", rol)));
     return controller;
 }
 

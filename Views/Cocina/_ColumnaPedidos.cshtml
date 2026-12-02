@@ -34,13 +34,59 @@
                     </ul>
                 }
 
-                <form asp-controller="Cocina" asp-action="CambiarEstado" method="post">
-                    @Html.AntiForgeryToken()
-                    <input type="hidden" name="id" value="@pedido.Id" />
-                    <input type="hidden" name="estadoActual" value="@Model.EstadoActual" />
-                    <input type="hidden" name="estado" value="@Model.SiguienteEstado" />
-                    <button class="btn btn-primary" type="submit">@Model.TextoBoton</button>
-                </form>
+                @if (Model.EstadoActual == "PENDIENTE_REEMBOLSO")
+                {
+                    <span class="badge text-bg-warning">PENDIENTE_REEMBOLSO</span>
+                }
+                else
+                {
+                    @if (!string.IsNullOrWhiteSpace(Model.SiguienteEstado))
+                    {
+                        <form asp-controller="Cocina" asp-action="CambiarEstado" method="post" class="mb-3">
+                            @Html.AntiForgeryToken()
+                            <input type="hidden" name="id" value="@pedido.Id" />
+                            <input type="hidden" name="estadoActual" value="@Model.EstadoActual" />
+                            <input type="hidden" name="estado" value="@Model.SiguienteEstado" />
+                            <button class="btn btn-primary" type="submit">@Model.TextoBoton</button>
+                        </form>
+                    }
+
+                    @if (pedido.Productos.Any(producto => !string.IsNullOrWhiteSpace(producto.Id)))
+                    {
+                        <details>
+                            <summary class="btn btn-outline-danger">Reportar producto faltante</summary>
+                            <form asp-controller="Cocina" asp-action="SolicitarReembolso" method="post"
+                                  class="border rounded p-3 mt-2" data-solicitar-reembolso>
+                                @Html.AntiForgeryToken()
+                                <input type="hidden" name="pedidoId" value="@pedido.Id" />
+                                <div class="mb-3">
+                                    <label class="form-label" for="producto-faltante-@pedido.Id">Producto faltante</label>
+                                    <select id="producto-faltante-@pedido.Id" name="detallePedidoId" class="form-select" required>
+                                        <option value="">Selecciona un producto</option>
+                                        @foreach (var producto in pedido.Productos.Where(producto => !string.IsNullOrWhiteSpace(producto.Id)))
+                                        {
+                                            <option value="@producto.Id">@producto.Cantidad × @producto.Nombre</option>
+                                        }
+                                    </select>
+                                </div>
+                                <div class="mb-3">
+                                    <label class="form-label" for="motivo-faltante-@pedido.Id">Motivo</label>
+                                    <textarea id="motivo-faltante-@pedido.Id" name="motivo" class="form-control" rows="3" maxlength="255"
+                                              required></textarea>
+                                    <div class="form-text">Máximo 255 caracteres.</div>
+                                </div>
+                                <div class="form-check mb-3">
+                                    <input id="confirmar-reembolso-@pedido.Id" name="confirmacionReembolsoCompleto"
+                                           type="checkbox" class="form-check-input" value="true" required />
+                                    <label class="form-check-label" for="confirmar-reembolso-@pedido.Id">
+                                        Confirmo que la solicitud corresponde al reembolso completo del pedido.
+                                    </label>
+                                </div>
+                                <button class="btn btn-danger" type="submit">Enviar solicitud</button>
+                            </form>
+                        </details>
+                    }
+                }
             </div>
         </article>
     }

@@ -7,6 +7,7 @@
         "EN_PREPARACION",
         "LISTO",
         "ENTREGADO",
+        "PENDIENTE_REEMBOLSO",
         "CANCELADO",
         "EXPIRADO"
     };
@@ -21,6 +22,21 @@
         Actualizar
     </button>
 </div>
+
+<section class="card shadow-sm mb-4" aria-labelledby="solicitudes-reembolso-titulo">
+    <div class="card-body">
+        <div class="d-flex flex-wrap justify-content-between align-items-center gap-2 mb-3">
+            <h2 class="h4 mb-0" id="solicitudes-reembolso-titulo">Solicitudes pendientes de reembolso</h2>
+            <button id="actualizar-reembolsos" class="btn btn-outline-primary" type="button">Actualizar</button>
+        </div>
+        <div id="solicitudes-reembolso" aria-live="polite">
+            <div class="d-flex align-items-center gap-2 text-secondary" role="status">
+                <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
+                <span>Cargando solicitudes...</span>
+            </div>
+        </div>
+    </div>
+</section>
 
 <div class="row g-4">
     <section class="col-12" aria-label="Lista de pedidos">
@@ -70,6 +86,24 @@
         const filtroEstado = document.getElementById("filtro-estado");
         const urlLista = '@Url.Action("ListaPedidos", "Admin")';
         const urlDetalle = '@Url.Action("DetallePedido", "Admin")';
+        const solicitudesReembolso = document.getElementById("solicitudes-reembolso");
+        const urlSolicitudesReembolso = '@Url.Action("SolicitudesReembolso", "Caja")';
+
+        async function cargarSolicitudesReembolso() {
+            try {
+                const respuesta = await fetch(urlSolicitudesReembolso, {
+                    headers: { "X-Requested-With": "XMLHttpRequest" }
+                });
+                if (respuesta.redirected) {
+                    window.location.href = respuesta.url;
+                    return;
+                }
+                if (!respuesta.ok) throw new Error("No fue posible cargar las solicitudes de reembolso.");
+                solicitudesReembolso.innerHTML = await respuesta.text();
+            } catch (error) {
+                mostrarError(solicitudesReembolso, error.message || "No fue posible cargar las solicitudes de reembolso.");
+            }
+        }
 
         async function cargarPedidos() {
             listaPedidos.innerHTML = `
@@ -128,6 +162,12 @@
             contenedor.appendChild(alerta);
         }
 
+        function confirmarReembolsoTotal(formulario) {
+            const total = Number(formulario.dataset.total);
+            const importe = Number.isFinite(total) ? `$${total.toFixed(2)}` : "el importe total";
+            return window.confirm(`Se devolverá ${importe} al cliente. Realiza la devolución por el medio de pago correspondiente y confirma para registrarla. ¿Continuar?`);
+        }
+
         filtroEstado.addEventListener("change", cargarPedidos);
         document.getElementById("actualizar-pedidos").addEventListener("click", cargarPedidos);
 
@@ -139,6 +179,48 @@
         });
 
         detallePedido.addEventListener("submit", async evento => {
+            const formularioReembolso = evento.target.closest("form[data-solicitar-reembolso]");
+            if (formularioReembolso) {
+                evento.preventDefault();
+                if (!formularioReembolso.reportValidity()) return;
+
+                const boton = formularioReembolso.querySelector("button[type='submit']");
+                const pedidoId = formularioReembolso.elements.pedidoId.value;
+                boton.disabled = true;
+                boton.textContent = "Enviando...";
+                try {
+                    const respuesta = await fetch(formularioReembolso.action, {
+                        method: "POST",
+                        body: new FormData(formularioReembolso),
+                        headers: { "X-Requested-With": "XMLHttpRequest" }
+                    });
+                    if (respuesta.redirected) {
+                        window.location.href = respuesta.url;
+                        return;
+                    }
+                    const resultado = await respuesta.json();
+                    if (!respuesta.ok) throw new Error(resultado.mensaje || "No fue posible enviar la solicitud.");
+                    await cargarPedidos();
+                    await mostrarDetalle(pedidoId);
+                    await cargarSolicitudesReembolso();
+                    const alerta = document.createElement("div");
+                    alerta.className = "alert alert-success";
+                    alerta.setAttribute("role", "status");
+                    alerta.textContent = resultado.mensaje || "Solicitud de reembolso registrada.";
+                    detallePedido.prepend(alerta);
+                } catch (error) {
+                    await cargarPedidos();
+                    await mostrarDetalle(pedidoId);
+                    await cargarSolicitudesReembolso();
+                    const alerta = document.createElement("div");
+                    alerta.className = "alert alert-danger mt-3";
+                    alerta.setAttribute("role", "alert");
+                    alerta.textContent = error.message || "No fue posible enviar la solicitud.";
+                    detallePedido.prepend(alerta);
+                }
+                return;
+            }
+
             const formulario = evento.target.closest("form[data-cancelar-pedido]");
             if (!formulario) return;
             evento.preventDefault();
@@ -172,6 +254,43 @@
             }
         });
 
+        solicitudesReembolso.addEventListener("submit", async evento => {
+            const formulario = evento.target.closest("form[data-resolver-reembolso]");
+            if (!formulario) return;
+            evento.preventDefault();
+            if (!formulario.reportValidity()) return;
+            if (!confirmarReembolsoTotal(formulario)) return;
+
+            const boton = formulario.querySelector("button[type='submit']");
+            boton.disabled = true;
+            boton.textContent = "Registrando...";
+            try {
+                const respuesta = await fetch(formulario.action, {
+                    method: "POST",
+                    body: new FormData(formulario),
+                    headers: { "X-Requested-With": "XMLHttpRequest" }
+                });
+                if (respuesta.redirected) {
+                    window.location.href = respuesta.url;
+                    return;
+                }
+                const resultado = await respuesta.json();
+                if (!respuesta.ok) throw new Error(resultado.mensaje || "No fue posible registrar el reembolso.");
+                await cargarSolicitudesReembolso();
+                await cargarPedidos();
+            } catch (error) {
+                const alerta = document.createElement("div");
+                alerta.className = "alert alert-danger mt-2";
+                alerta.setAttribute("role", "alert");
+                alerta.textContent = error.message || "No fue posible registrar el reembolso.";
+                formulario.insertAdjacentElement("beforebegin", alerta);
+                boton.disabled = false;
+                boton.textContent = "Registrar reembolso total";
+            }
+        });
+
         cargarPedidos();
+        cargarSolicitudesReembolso();
+        document.getElementById("actualizar-reembolsos").addEventListener("click", cargarSolicitudesReembolso);
     </script>
 }

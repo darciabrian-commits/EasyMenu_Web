@@ -14,6 +14,123 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
     public IActionResult Index() => View();
 
     [HttpGet]
+    public async Task<IActionResult> SolicitudesReembolso(CancellationToken cancellationToken)
+    {
+        var token = HttpContext.Session.GetString("Token");
+        if (string.IsNullOrEmpty(token))
+        {
+            return IrAlLogin();
+        }
+
+        try
+        {
+            using var response = await apiClient.ObtenerPagosAsync(token, cancellationToken);
+            if (EsSinAutorizacion(response))
+            {
+                return IrAlLogin();
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return PartialView("_SolicitudesReembolso", new SolicitudesReembolsoViewModel
+                {
+                    Mensaje = await LeerMensajeErrorAsync(response, cancellationToken)
+                });
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            using var documento = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            if (!IntentarObtenerPagos(documento.RootElement, out var pagos))
+            {
+                return PartialView("_SolicitudesReembolso", new SolicitudesReembolsoViewModel
+                {
+                    Mensaje = "La respuesta de pagos no tiene un formato válido."
+                });
+            }
+
+            var solicitudes = new List<SolicitudReembolsoCajaViewModel>();
+            var advertencias = new List<string>();
+            foreach (var pago in pagos.Where(pago =>
+                         ObtenerTexto(pago, "estadoPedido") == "PENDIENTE_REEMBOLSO"))
+            {
+                var pedidoId = ObtenerTexto(pago, "pedidoId") ?? string.Empty;
+                var idPago = ObtenerTexto(pago, "id") ?? string.Empty;
+                var codigoPedido = "No disponible";
+                var identificadoresValidos = false;
+                if (!long.TryParse(pedidoId, NumberStyles.None, CultureInfo.InvariantCulture, out var idPedido)
+                    || idPedido <= 0
+                    || !long.TryParse(idPago, NumberStyles.None, CultureInfo.InvariantCulture, out var pagoIdNumerico)
+                    || pagoIdNumerico <= 0)
+                {
+                    advertencias.Add("Una solicitud no contiene identificadores válidos y no puede resolverse desde Web.");
+                }
+                else
+                {
+                    identificadoresValidos = true;
+                    var consultaPedido = await ObtenerCodigoPedidoAsync(
+                        idPedido.ToString(CultureInfo.InvariantCulture),
+                        token,
+                        cancellationToken);
+                    if (consultaPedido.SinAutorizacion)
+                    {
+                        return IrAlLogin();
+                    }
+
+                    codigoPedido = consultaPedido.Codigo ?? codigoPedido;
+                    if (consultaPedido.Problema)
+                    {
+                        advertencias.Add("No fue posible consultar el código de uno o más pedidos.");
+                    }
+                }
+
+                solicitudes.Add(new SolicitudReembolsoCajaViewModel
+                {
+                    PagoId = idPago,
+                    PedidoId = pedidoId,
+                    CodigoPedido = codigoPedido,
+                    ClienteOMesa = ObtenerTexto(pago, "clienteOMesa") ?? "Sin dato",
+                    ProductoFaltante = ObtenerTexto(pago, "productoFaltanteNombre") ?? "Sin dato",
+                    MotivoSolicitud = ObtenerTexto(pago, "motivoSolicitudReembolso") ?? "Sin dato",
+                    Responsable = ObtenerTexto(pago, "solicitadoPor") ?? "Sin dato",
+                    FechaSolicitud = ObtenerFechaHora(pago, "fechaSolicitudReembolso"),
+                    ImporteTotal = ObtenerDecimal(pago, "montoTotal") ?? 0m,
+                    EstadoPedido = ObtenerTexto(pago, "estadoPedido") ?? "Sin dato",
+                    EstadoPago = ObtenerTexto(pago, "estado") ?? "Sin dato",
+                    PuedeResolver = identificadoresValidos
+                        && ObtenerTexto(pago, "estado") == "COMPLETADO"
+                });
+            }
+
+            return PartialView("_SolicitudesReembolso", new SolicitudesReembolsoViewModel
+            {
+                Solicitudes = solicitudes,
+                Mensaje = advertencias.Count == 0 ? null : string.Join(" ", advertencias.Distinct())
+            });
+        }
+        catch (HttpRequestException)
+        {
+            return PartialView("_SolicitudesReembolso", new SolicitudesReembolsoViewModel
+            {
+                Mensaje = "No fue posible conectar con el servidor. Inténtalo nuevamente."
+            });
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return PartialView("_SolicitudesReembolso", new SolicitudesReembolsoViewModel
+            {
+                Mensaje = "El servidor tardó demasiado en responder. Inténtalo nuevamente."
+            });
+        }
+        catch (JsonException)
+        {
+            return PartialView("_SolicitudesReembolso", new SolicitudesReembolsoViewModel
+            {
+                Mensaje = "La respuesta de pagos no tiene un formato válido."
+            });
+        }
+    }
+
+    [HttpGet]
     public async Task<IActionResult> PedidosPorCobrar(CancellationToken cancellationToken)
     {
         var token = HttpContext.Session.GetString("Token");
@@ -476,9 +593,10 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
         string motivo,
         CancellationToken cancellationToken)
     {
-        if (string.IsNullOrWhiteSpace(pagoId)
+        if (!long.TryParse(pagoId, NumberStyles.None, CultureInfo.InvariantCulture, out var pagoIdNumerico)
+            || pagoIdNumerico <= 0
             || string.IsNullOrWhiteSpace(motivo)
-            || motivo.Trim().Length > 255)
+            || motivo.Length > 255)
         {
             return BadRequest(new
             {
@@ -495,8 +613,70 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
 
         try
         {
+            using var pagoPrevio = await apiClient.ObtenerPagoAsync(
+                pagoIdNumerico.ToString(CultureInfo.InvariantCulture),
+                token,
+                cancellationToken);
+            if (EsSinAutorizacion(pagoPrevio))
+            {
+                return IrAlLogin();
+            }
+
+            if (!pagoPrevio.IsSuccessStatusCode)
+            {
+                return StatusCode((int)pagoPrevio.StatusCode, new
+                {
+                    mensaje = await LeerMensajeErrorAsync(
+                        pagoPrevio,
+                        cancellationToken)
+                });
+            }
+
+            var pagoAntesDeReembolsar = await LeerPagoJsonAsync(pagoPrevio, cancellationToken);
+            if (pagoAntesDeReembolsar.Id != pagoIdNumerico.ToString(CultureInfo.InvariantCulture))
+            {
+                return StatusCode((int)HttpStatusCode.BadGateway, new
+                {
+                    mensaje = "La consulta devolvió un pago distinto. No se realizó el reembolso."
+                });
+            }
+
+            if (pagoAntesDeReembolsar.Estado == "REEMBOLSADO")
+            {
+                return Conflict(new { mensaje = "Este pago ya fue reembolsado." });
+            }
+
+            if (pagoAntesDeReembolsar.Estado != "COMPLETADO")
+            {
+                return Conflict(new { mensaje = "Solo se pueden reembolsar pagos completados." });
+            }
+        }
+        catch (HttpRequestException)
+        {
+            return StatusCode((int)HttpStatusCode.BadGateway, new
+            {
+                mensaje = "No fue posible verificar el estado del pago. No se envió el reembolso."
+            });
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return StatusCode((int)HttpStatusCode.ServiceUnavailable, new
+            {
+                mensaje = "No fue posible verificar el estado del pago. No se envió el reembolso."
+            });
+        }
+        catch (JsonException)
+        {
+            return StatusCode((int)HttpStatusCode.BadGateway, new
+            {
+                mensaje = "No se pudo validar el pago. No se envió el reembolso."
+            });
+        }
+
+        try
+        {
             using var response = await apiClient.ReembolsarPagoAsync(
-                pagoId,
+                pagoIdNumerico.ToString(CultureInfo.InvariantCulture),
                 motivo.Trim(),
                 token,
                 cancellationToken);
@@ -506,35 +686,176 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
                 return IrAlLogin();
             }
 
-            if (!response.IsSuccessStatusCode)
+            if (response.IsSuccessStatusCode)
             {
-                return StatusCode((int)response.StatusCode, new
+                try
                 {
-                    mensaje = await LeerMensajeErrorAsync(
-                        response,
-                        cancellationToken)
-                });
+                    var pagoRespuesta = await LeerPagoJsonAsync(response, cancellationToken);
+                    if (PagoReembolsadoEsperado(pagoRespuesta, pagoIdNumerico))
+                    {
+                        return Ok(new { mensaje = "Reembolso total confirmado por el servidor." });
+                    }
+                }
+                catch (JsonException)
+                {
+                    return await ConfirmarReembolsoAsync(pagoIdNumerico, token, cancellationToken);
+                }
+
+                return await ConfirmarReembolsoAsync(pagoIdNumerico, token, cancellationToken);
             }
 
-            return Ok(new
+            if ((int)response.StatusCode >= 500)
             {
-                mensaje = "Reembolso realizado correctamente."
+                return await ConfirmarReembolsoAsync(pagoIdNumerico, token, cancellationToken);
+            }
+
+            return StatusCode((int)response.StatusCode, new
+            {
+                mensaje = await LeerMensajeErrorAsync(response, cancellationToken)
             });
         }
         catch (HttpRequestException)
         {
-            return StatusCode((int)HttpStatusCode.ServiceUnavailable, new
-            {
-                mensaje = "No fue posible conectar con el servidor. Inténtalo nuevamente."
-            });
+            return await ConfirmarReembolsoAsync(pagoIdNumerico, token, cancellationToken);
         }
         catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
         {
-            return StatusCode((int)HttpStatusCode.ServiceUnavailable, new
-            {
-                mensaje = "El servidor tardó demasiado en responder. Inténtalo nuevamente."
-            });
+            return await ConfirmarReembolsoAsync(pagoIdNumerico, token, cancellationToken);
         }
+    }
+
+    private async Task<IActionResult> ConfirmarReembolsoAsync(
+        long pagoId,
+        string token,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await apiClient.ObtenerPagoAsync(
+                pagoId.ToString(CultureInfo.InvariantCulture),
+                token,
+                cancellationToken);
+            if (EsSinAutorizacion(response))
+            {
+                return IrAlLogin();
+            }
+
+            if (response.IsSuccessStatusCode)
+            {
+                var pago = await LeerPagoJsonAsync(response, cancellationToken);
+                if (PagoReembolsadoEsperado(pago, pagoId))
+                {
+                    return Ok(new { mensaje = "Reembolso total confirmado por el servidor." });
+                }
+            }
+        }
+        catch (HttpRequestException)
+        {
+            return ResultadoReembolsoIndeterminado();
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return ResultadoReembolsoIndeterminado();
+        }
+        catch (JsonException)
+        {
+            return ResultadoReembolsoIndeterminado();
+        }
+
+        return ResultadoReembolsoIndeterminado();
+    }
+
+    private IActionResult ResultadoReembolsoIndeterminado()
+    {
+        return StatusCode((int)HttpStatusCode.ServiceUnavailable, new
+        {
+            mensaje = "No se pudo confirmar el resultado del reembolso. Consulta nuevamente el pago antes de repetir la operación."
+        });
+    }
+
+    private async Task<(string? Codigo, bool SinAutorizacion, bool Problema)> ObtenerCodigoPedidoAsync(
+        string pedidoId,
+        string token,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await apiClient.ObtenerPedidoAsync(pedidoId, token, cancellationToken);
+            if (EsSinAutorizacion(response))
+            {
+                return (null, true, false);
+            }
+
+            if (!response.IsSuccessStatusCode)
+            {
+                return (null, false, true);
+            }
+
+            await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+            using var documento = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+            var pedido = BuscarObjeto(documento.RootElement, "pedido") ?? documento.RootElement;
+            return (ObtenerTexto(pedido, "codigoCorto"), false, false);
+        }
+        catch (HttpRequestException)
+        {
+            return (null, false, true);
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return (null, false, true);
+        }
+        catch (JsonException)
+        {
+            return (null, false, true);
+        }
+    }
+
+    private static bool IntentarObtenerPagos(JsonElement elemento, out List<JsonElement> pagos)
+    {
+        if (elemento.ValueKind == JsonValueKind.Array)
+        {
+            pagos = elemento.EnumerateArray().ToList();
+            return pagos.All(pago => pago.ValueKind == JsonValueKind.Object);
+        }
+
+        if (elemento.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var nombre in new[] { "pagos", "content", "data", "results", "resultado" })
+            {
+                if (ObtenerPropiedad(elemento, nombre, out var contenido)
+                    && IntentarObtenerPagos(contenido, out pagos))
+                {
+                    return true;
+                }
+            }
+        }
+
+        pagos = [];
+        return false;
+    }
+
+    private static async Task<PagoCajaViewModel> LeerPagoJsonAsync(
+        HttpResponseMessage response,
+        CancellationToken cancellationToken)
+    {
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var documento = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        var pago = BuscarObjeto(documento.RootElement, "pago")
+            ?? BuscarObjeto(documento.RootElement, "data")
+            ?? documento.RootElement;
+        return new PagoCajaViewModel
+        {
+            Id = ObtenerTexto(pago, "id") ?? string.Empty,
+            Estado = ObtenerTexto(pago, "estado")?.ToUpperInvariant() ?? string.Empty,
+            EstadoPedido = ObtenerTexto(pago, "estadoPedido")?.ToUpperInvariant() ?? string.Empty
+        };
+    }
+
+    private static bool PagoReembolsadoEsperado(PagoCajaViewModel pago, long pagoId)
+    {
+        return pago.Id == pagoId.ToString(CultureInfo.InvariantCulture)
+            && pago.Estado == "REEMBOLSADO"
+            && pago.EstadoPedido == "REEMBOLSADO";
     }
 
     private async Task<ResultadoPago> ObtenerPagoAsync(
@@ -619,8 +940,13 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
 
                     MotivoReembolso = ObtenerTexto(
                         datos,
-                        "motivoReembolso",
-                        "motivo")
+                        "motivoReembolso"),
+
+                    EstadoPedido = ObtenerTexto(datos, "estadoPedido")?.ToUpperInvariant() ?? string.Empty,
+                    ProductoFaltanteNombre = ObtenerTexto(datos, "productoFaltanteNombre"),
+                    MotivoSolicitudReembolso = ObtenerTexto(datos, "motivoSolicitudReembolso"),
+                    SolicitadoPor = ObtenerTexto(datos, "solicitadoPor"),
+                    FechaSolicitudReembolso = ObtenerFechaHora(datos, "fechaSolicitudReembolso")
                 },
                 null,
                 false);
@@ -971,6 +1297,18 @@ public sealed class CajaController(EasyMenuApiClient apiClient) : Controller
         }
 
         return null;
+    }
+
+    private static DateTime? ObtenerFechaHora(JsonElement elemento, string nombre)
+    {
+        var texto = ObtenerTexto(elemento, nombre);
+        return DateTime.TryParse(
+            texto,
+            CultureInfo.InvariantCulture,
+            DateTimeStyles.RoundtripKind,
+            out var fecha)
+                ? fecha
+                : null;
     }
 
     private static bool ObtenerPropiedad(

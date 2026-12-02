@@ -80,6 +80,8 @@ else
                 <section aria-labelledby="titulo-pago">
                     <h3 id="titulo-pago" class="h5">Datos del pago</h3>
                     <dl class="row mb-3">
+                        <dt class="col-5">Estado del pedido</dt>
+                        <dd class="col-7">@Model.Pago.EstadoPedido</dd>
                         <dt class="col-5">Método</dt>
                         <dd class="col-7">@Model.Pago.MetodoPago</dd>
                         <dt class="col-5">Total</dt>
@@ -90,13 +92,37 @@ else
                         <dd class="col-7">@(Model.Pago.Cambio?.ToString("C2", System.Globalization.CultureInfo.GetCultureInfo("en-US")) ?? "No aplica")</dd>
                     </dl>
 
+                    @if (Model.Pago.MotivoSolicitudReembolso is not null
+                        || Model.Pago.ProductoFaltanteNombre is not null
+                        || Model.Pago.SolicitadoPor is not null
+                        || Model.Pago.FechaSolicitudReembolso.HasValue)
+                    {
+                        <section class="alert alert-info" aria-labelledby="solicitud-hu13-titulo">
+                            <h4 id="solicitud-hu13-titulo" class="h6">Historial de producto faltante</h4>
+                            <dl class="row mb-0">
+                                <dt class="col-5">Producto</dt>
+                                <dd class="col-7">@(Model.Pago.ProductoFaltanteNombre ?? "Sin dato")</dd>
+                                <dt class="col-5">Motivo de solicitud</dt>
+                                <dd class="col-7">@(Model.Pago.MotivoSolicitudReembolso ?? "Sin dato")</dd>
+                                <dt class="col-5">Responsable</dt>
+                                <dd class="col-7">@(Model.Pago.SolicitadoPor ?? "Sin dato")</dd>
+                                <dt class="col-5">Fecha</dt>
+                                <dd class="col-7">@(Model.Pago.FechaSolicitudReembolso?.ToString("dd/MM/yyyy HH:mm") ?? "Sin fecha")</dd>
+                            </dl>
+                        </section>
+                    }
+
                     @if (Model.Pago.Estado == "COMPLETADO")
                     {
+                        <div class="alert alert-info" role="note">
+                            El reembolso es por el importe total. Realiza la devolución manual por el medio de pago correspondiente; EasyMenu solo registra la operación.
+                        </div>
                         <button class="btn btn-outline-danger" type="button" data-mostrar-reembolso>
                             Reembolsar
                         </button>
                         <form asp-controller="Caja" asp-action="Reembolsar" method="post"
-                              class="mt-3 d-none" data-reembolso>
+                              class="mt-3 d-none" data-reembolso
+                              data-total="@Model.Pago.Total.ToString(System.Globalization.CultureInfo.InvariantCulture)">
                             @Html.AntiForgeryToken()
                             <input type="hidden" name="pagoId" value="@Model.Pago.Id" />
                             <div class="mb-3">

@@ -1033,6 +1033,7 @@ public sealed class AdminController(EasyMenuApiClient apiClient) : Controller
         "EN_PREPARACION",
         "LISTO",
         "ENTREGADO",
+        "PENDIENTE_REEMBOLSO",
         "CANCELADO",
         "EXPIRADO"
     ];
@@ -1161,6 +1162,7 @@ public sealed class AdminController(EasyMenuApiClient apiClient) : Controller
 
         return new ProductoPedidoAdminViewModel
         {
+            Id = ObtenerTexto(detalle, "id") ?? string.Empty,
             Nombre = nombre ?? "Producto",
             Cantidad = cantidad,
             PrecioUnitario = precioUnitario,

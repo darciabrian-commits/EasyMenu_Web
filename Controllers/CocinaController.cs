@@ -2,7 +2,9 @@ using EasyMenu.Web.Filters;
 using EasyMenu.Web.Models;
 using EasyMenu.Web.Services;
 using Microsoft.AspNetCore.Mvc;
+using System.Globalization;
 using System.Text.Json;
+using System.Net;
 
 namespace EasyMenu.Web.Controllers;
 
@@ -20,7 +22,7 @@ public sealed class CocinaController(EasyMenuApiClient apiClient) : Controller
             return IrAlLogin();
         }
 
-        var estados = new[] { "RECIBIDO", "EN_PREPARACION", "LISTO" };
+        var estados = new[] { "RECIBIDO", "EN_PREPARACION", "LISTO", "ENTREGADO", "PENDIENTE_REEMBOLSO" };
         var solicitudes = estados
             .Select(estado => CargarPedidosAsync(estado, token, cancellationToken))
             .ToArray();
@@ -36,6 +38,8 @@ public sealed class CocinaController(EasyMenuApiClient apiClient) : Controller
             Recibidos = resultados[0].Pedidos,
             EnPreparacion = resultados[1].Pedidos,
             Listos = resultados[2].Pedidos,
+            Entregados = resultados[3].Pedidos,
+            PendientesReembolso = resultados[4].Pedidos,
             Mensaje = string.Join(" ", resultados
                 .Select(resultado => resultado.Mensaje)
                 .Where(mensaje => !string.IsNullOrWhiteSpace(mensaje)))
@@ -60,7 +64,9 @@ public sealed class CocinaController(EasyMenuApiClient apiClient) : Controller
             _ => null
         };
 
-        if (string.IsNullOrWhiteSpace(id) || siguienteEstado != estado)
+        if (!long.TryParse(id, NumberStyles.None, CultureInfo.InvariantCulture, out var pedidoId)
+            || pedidoId <= 0
+            || siguienteEstado != estado)
         {
             return BadRequest(new { mensaje = "No se pudo validar el cambio de estado del pedido." });
         }
@@ -73,8 +79,55 @@ public sealed class CocinaController(EasyMenuApiClient apiClient) : Controller
 
         try
         {
+            using var pedidoActual = await apiClient.ObtenerPedidoAsync(
+                pedidoId.ToString(CultureInfo.InvariantCulture),
+                token,
+                cancellationToken);
+
+            if (pedidoActual.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                return IrAlLogin();
+            }
+
+            if (!pedidoActual.IsSuccessStatusCode)
+            {
+                return StatusCode((int)pedidoActual.StatusCode, new
+                {
+                    mensaje = await LeerMensajeErrorAsync(pedidoActual, cancellationToken)
+                });
+            }
+
+            await using var pedidoStream = await pedidoActual.Content.ReadAsStreamAsync(cancellationToken);
+            using var pedidoDocumento = await JsonDocument.ParseAsync(
+                pedidoStream,
+                cancellationToken: cancellationToken);
+            var pedidoJson = pedidoDocumento.RootElement;
+            if (ObtenerPropiedad(pedidoJson, "pedido", out var pedidoAnidado))
+            {
+                pedidoJson = pedidoAnidado;
+            }
+
+            if (ObtenerTexto(pedidoJson, "id") != pedidoId.ToString(CultureInfo.InvariantCulture))
+            {
+                return StatusCode((int)HttpStatusCode.BadGateway, new
+                {
+                    mensaje = "La consulta devolvió un pedido distinto. No se cambió su estado."
+                });
+            }
+
+            var estadoPedido = ObtenerTexto(pedidoJson, "estado");
+            if (estadoPedido == "PENDIENTE_REEMBOLSO")
+            {
+                return Conflict(new { mensaje = "No se puede preparar ni entregar un pedido pendiente de reembolso." });
+            }
+
+            if (!string.Equals(estadoPedido, estadoActual, StringComparison.Ordinal))
+            {
+                return Conflict(new { mensaje = "El pedido cambió de estado. Actualiza el tablero antes de continuar." });
+            }
+
             using var response = await apiClient.CambiarEstadoPedidoAsync(
-                id,
+                pedidoId.ToString(CultureInfo.InvariantCulture),
                 estado,
                 token,
                 cancellationToken);
@@ -103,6 +156,238 @@ public sealed class CocinaController(EasyMenuApiClient apiClient) : Controller
         {
             return StatusCode(503, new { mensaje = "El servidor tardó demasiado en responder. Inténtalo nuevamente." });
         }
+    }
+
+    [HttpPost]
+    [ValidateAntiForgeryToken]
+    public async Task<IActionResult> SolicitarReembolso(
+        string pedidoId,
+        string detallePedidoId,
+        string motivo,
+        bool confirmacionReembolsoCompleto,
+        CancellationToken cancellationToken)
+    {
+        if (!long.TryParse(pedidoId, NumberStyles.None, CultureInfo.InvariantCulture, out var idPedido)
+            || idPedido <= 0
+            || !long.TryParse(detallePedidoId, NumberStyles.None, CultureInfo.InvariantCulture, out var idDetalle)
+            || idDetalle <= 0
+            || string.IsNullOrWhiteSpace(motivo)
+            || motivo.Length > 255
+            || !confirmacionReembolsoCompleto)
+        {
+            return BadRequest(new
+            {
+                mensaje = "Selecciona un producto y escribe un motivo obligatorio de hasta 255 caracteres."
+            });
+        }
+
+        var token = HttpContext.Session.GetString("Token");
+        if (string.IsNullOrEmpty(token))
+        {
+            return IrAlLogin();
+        }
+
+        motivo = motivo.Trim();
+        var envioIniciado = false;
+
+        try
+        {
+            using var pedidoResponse = await apiClient.ObtenerPedidoAsync(
+                idPedido.ToString(CultureInfo.InvariantCulture),
+                token,
+                cancellationToken);
+
+            if (pedidoResponse.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                return IrAlLogin();
+            }
+
+            if (!pedidoResponse.IsSuccessStatusCode)
+            {
+                return StatusCode((int)pedidoResponse.StatusCode, new
+                {
+                    mensaje = await LeerMensajeErrorAsync(pedidoResponse, cancellationToken)
+                });
+            }
+
+            await using var pedidoStream = await pedidoResponse.Content.ReadAsStreamAsync(cancellationToken);
+            using var pedidoDocumento = await JsonDocument.ParseAsync(
+                pedidoStream,
+                cancellationToken: cancellationToken);
+            var pedido = ObtenerPropiedad(pedidoDocumento.RootElement, "pedido", out var anidado)
+                ? anidado
+                : pedidoDocumento.RootElement;
+            var estadoPedido = ObtenerTexto(pedido, "estado");
+            if (ObtenerTexto(pedido, "id") != idPedido.ToString(CultureInfo.InvariantCulture))
+            {
+                return StatusCode((int)HttpStatusCode.BadGateway, new
+                {
+                    mensaje = "La consulta devolvió un pedido distinto. No se envió la solicitud."
+                });
+            }
+
+
+            if (estadoPedido == "PENDIENTE_REEMBOLSO")
+            {
+                return Conflict(new { mensaje = "El pedido ya tiene una solicitud pendiente de reembolso." });
+            }
+
+            if (estadoPedido is not ("RECIBIDO" or "EN_PREPARACION" or "LISTO" or "ENTREGADO"))
+            {
+                return Conflict(new { mensaje = "El estado actual del pedido no admite una solicitud de reembolso." });
+            }
+
+            if (!ObtenerPropiedad(pedido, "detalles", out var detalles)
+                || detalles.ValueKind != JsonValueKind.Array
+                || !detalles.EnumerateArray().Any(detalle =>
+                    ObtenerTexto(detalle, "id") == idDetalle.ToString(CultureInfo.InvariantCulture)))
+            {
+                return BadRequest(new { mensaje = "El producto seleccionado no pertenece a este pedido." });
+            }
+
+            envioIniciado = true;
+            using var response = await apiClient.SolicitarReembolsoAsync(
+                idPedido,
+                idDetalle,
+                motivo,
+                token,
+                cancellationToken);
+
+            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                return IrAlLogin();
+            }
+
+            if (response.IsSuccessStatusCode)
+            {
+                if (await RespuestaSolicitudValidaAsync(
+                        response,
+                        idPedido,
+                        idDetalle,
+                        cancellationToken))
+                {
+                    return Ok(new { exito = true, mensaje = "Solicitud de reembolso registrada." });
+                }
+
+                return await ResolverResultadoSolicitudAmbiguoAsync(
+                    idPedido,
+                    token,
+                    cancellationToken);
+            }
+
+            if ((int)response.StatusCode >= 500)
+            {
+                return await ResolverResultadoSolicitudAmbiguoAsync(
+                    idPedido,
+                    token,
+                    cancellationToken);
+            }
+
+            return StatusCode((int)response.StatusCode, new
+            {
+                mensaje = await LeerMensajeErrorAsync(response, cancellationToken)
+            });
+        }
+        catch (HttpRequestException)
+        {
+            return envioIniciado
+                ? await ResolverResultadoSolicitudAmbiguoAsync(idPedido, token, cancellationToken)
+                : ResultadoSolicitudNoEnviada();
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return envioIniciado
+                ? await ResolverResultadoSolicitudAmbiguoAsync(idPedido, token, cancellationToken)
+                : ResultadoSolicitudNoEnviada();
+        }
+        catch (JsonException)
+        {
+            return envioIniciado
+                ? await ResolverResultadoSolicitudAmbiguoAsync(idPedido, token, cancellationToken)
+                : ResultadoSolicitudNoEnviada();
+        }
+    }
+
+    private IActionResult ResultadoSolicitudNoEnviada()
+    {
+        return StatusCode((int)HttpStatusCode.ServiceUnavailable, new
+        {
+            mensaje = "No se pudo consultar el pedido antes de enviar la solicitud. No se envió el cambio."
+        });
+    }
+
+    private async Task<IActionResult> ResolverResultadoSolicitudAmbiguoAsync(
+        long pedidoId,
+        string token,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            using var response = await apiClient.ObtenerPedidoAsync(
+                pedidoId.ToString(CultureInfo.InvariantCulture),
+                token,
+                cancellationToken);
+
+            if (response.StatusCode is HttpStatusCode.Unauthorized or HttpStatusCode.Forbidden)
+            {
+                return IrAlLogin();
+            }
+
+            if (response.IsSuccessStatusCode)
+            {
+                await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+                using var documento = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+                var pedido = ObtenerPropiedad(documento.RootElement, "pedido", out var anidado)
+                    ? anidado
+                    : documento.RootElement;
+                if (ObtenerTexto(pedido, "estado") == "PENDIENTE_REEMBOLSO")
+                {
+                    return Ok(new
+                    {
+                        exito = true,
+                        pendiente = true,
+                        mensaje = "El pedido ya figura pendiente de reembolso. No vuelvas a enviar la solicitud."
+                    });
+                }
+            }
+        }
+        catch (HttpRequestException)
+        {
+            return ResultadoSolicitudIndeterminada();
+        }
+        catch (TaskCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return ResultadoSolicitudIndeterminada();
+        }
+        catch (JsonException)
+        {
+            return ResultadoSolicitudIndeterminada();
+        }
+
+        return ResultadoSolicitudIndeterminada();
+    }
+
+    private IActionResult ResultadoSolicitudIndeterminada()
+    {
+        return StatusCode((int)HttpStatusCode.ServiceUnavailable, new
+        {
+            mensaje = "El resultado de la solicitud no se pudo confirmar. Actualiza el tablero antes de volver a intentarlo."
+        });
+    }
+
+    private static async Task<bool> RespuestaSolicitudValidaAsync(
+        HttpResponseMessage response,
+        long pedidoId,
+        long detallePedidoId,
+        CancellationToken cancellationToken)
+    {
+        await using var stream = await response.Content.ReadAsStreamAsync(cancellationToken);
+        using var documento = await JsonDocument.ParseAsync(stream, cancellationToken: cancellationToken);
+        var raiz = documento.RootElement;
+        return ObtenerTexto(raiz, "pedidoId") == pedidoId.ToString(CultureInfo.InvariantCulture)
+            && ObtenerTexto(raiz, "detallePedidoId") == detallePedidoId.ToString(CultureInfo.InvariantCulture)
+            && ObtenerTexto(raiz, "estadoPedido") == "PENDIENTE_REEMBOLSO"
+            && ObtenerTexto(raiz, "estadoPago") == "COMPLETADO";
     }
 
     private async Task<(List<PedidoCocinaViewModel> Pedidos, string? Mensaje, bool SinAutorizacion)> CargarPedidosAsync(
@@ -249,6 +534,7 @@ public sealed class CocinaController(EasyMenuApiClient apiClient) : Controller
 
         return new ProductoPedidoViewModel
         {
+            Id = ObtenerTexto(elementoProducto, "id") ?? string.Empty,
             Nombre = nombre ?? "Producto",
             Cantidad = ObtenerTexto(elementoProducto, "cantidad", "quantity") ?? "1",
             Notas = ObtenerTexto(elementoProducto, "notas", "nota", "observaciones", "comentario")

@@ -61,20 +61,21 @@ Publicar el directorio generado por `dotnet publish` en un host compatible con A
 - Inicio/cierre de sesión, autorización por rol en el servidor y expiración por inactividad; el JWT permanece en la sesión del servidor.
 - Productos: listado, creación, edición, cambio de disponibilidad y eliminación lógica a través de EasyMenu_API.
 - Personal: listado, creación de usuarios CAJERO/COCINA y desactivación.
-- Pedidos: consulta administrativa, cancelación cuando se presenta el estado permitido por la interfaz, cobro en Caja, avance de estados en Cocina y reembolso completo de pago.
+- Pedidos: consulta administrativa, cancelación cuando se presenta el estado permitido por la interfaz, cobro en Caja, avance de estados en Cocina y reporte de producto faltante desde Cocina y Administración.
+- HU-13: Cocina o Administración selecciona un detalle real del pedido y solicita un reembolso completo con motivo. Caja y Administración recuperan las solicitudes pendientes desde `GET /api/pagos`; la resolución reutiliza el reembolso completo existente y conserva el historial que devuelve la API.
 - Resumen de ventas por fecha; la fecha inicial se calcula en `America/El_Salvador`.
 - Mesas: consulta para los tres roles, alta/edición/activación/desactivación administrativa.
 - Reservas: consulta por fecha, detalle, alta/edición/cancelación, confirmación y reactivación de CANCELADA a PENDIENTE/CONFIRMADA cuando la API confirme disponibilidad. ATENDIDA es final y no se edita. Cocina no recibe nombre, teléfono ni observaciones libres. La clave de servicio se agrega solo a las solicitudes de servidor a servidor.
 
-No se presenta una edición/reactivación/restablecimiento de contraseña de usuarios porque la API informada no ofrece esas operaciones. HU-13 (producto faltante al cancelar un pedido pagado) tampoco tiene un flujo Web/API confirmado; ver [contratos pendientes](docs/contratos-pendientes.md).
+No se presenta una edición/reactivación/restablecimiento de contraseña de usuarios porque la API informada no ofrece esas operaciones. La implementación HU-13 se basa en los DTO y rutas de EasyMenu_API verificados en el commit `a9407e6ae4ac163eea53454d202e076775fe2aab`; ver [contratos pendientes](docs/contratos-pendientes.md) para el detalle.
 
 ## Roles
 
 | Rol | Acceso actual |
 | --- | --- |
-| ADMINISTRADOR | Administración, productos, personal, pedidos, resumen, Caja/pagos/reembolsos, Cocina, mesas y gestión de reservas; puede marcar reservas atendidas. |
-| CAJERO | Caja, cobros y reembolsos; consulta mesas/reservas y puede crear/editar/confirmar/cancelar reservas. |
-| COCINA | Tablero y avance de pedidos; consulta mesas y una vista de reservas sin nombre ni teléfono del cliente. No tiene acceso a caja, pagos, personal ni administración. |
+| ADMINISTRADOR | Administración, productos, personal, pedidos, resumen, Caja/pagos/reembolsos, Cocina, mesas y gestión de reservas; puede solicitar/resolver reembolsos y marcar reservas atendidas. |
+| CAJERO | Caja, cobros y resolución de reembolsos; consulta mesas/reservas y puede crear/editar/confirmar/cancelar reservas. |
+| COCINA | Tablero y avance de pedidos; reporta productos faltantes en pedidos elegibles; consulta mesas y una vista de reservas sin nombre ni teléfono del cliente. No tiene acceso a Caja, pagos ni cobros. |
 
 Las acciones administrativas tienen filtros de rol en controladores, no dependen solamente de ocultar botones. Las operaciones POST incluyen antifalsificación. Una respuesta 401/403 de EasyMenu_API invalida la sesión Web y redirige al login. Una respuesta 429 se informa sin reintentar automáticamente.
 
@@ -92,6 +93,7 @@ Las acciones administrativas tienen filtros de rol en controladores, no dependen
 - **Reservas no configurada:** definir `ReservasApi__BaseUrl` y `ReservasApi__ServiceApiKey` en el entorno del servidor. No poner la clave en archivos públicos.
 - **401/403 al usar una función:** volver a iniciar sesión y confirmar que el rol tenga permiso en la API.
 - **429:** esperar antes de repetir la operación; Web no reintenta cobros, reembolsos ni escrituras.
+- HU-13: si no se puede confirmar la respuesta de una solicitud o reembolso, Web vuelve a consultar el pedido o pago; no declara éxito basándose solo en un timeout o en un error del servidor.
 - **Conflicto 409 en mesas/reservas:** refrescar el listado; la API aplica las restricciones vigentes y el mensaje de negocio se muestra en Web.
 - **API gratuita tarda en responder:** EasyMenu_API y Reservas_API tienen timeout de 90 segundos y la interfaz muestra estados de carga.
 - **Resumen cambia de fecha cerca de medianoche:** Web elige la fecha en `America/El_Salvador`; validar la misma convención en la zona horaria de datos de EasyMenu_API.
@@ -99,3 +101,15 @@ Las acciones administrativas tienen filtros de rol en controladores, no dependen
 ## Inventario de pantallas
 
 El inventario detallado por pantalla, acción, ruta MVC y rol está en [docs/inventario-pantallas.md](docs/inventario-pantallas.md).
+
+### Capturas para el manual de usuario
+
+Tomar las capturas en un entorno de prueba, sin datos personales reales:
+
+1. Tablero de Cocina, en escritorio y teléfono, con el formulario «Reportar producto faltante»: producto y cantidad seleccionables, motivo y confirmación de reembolso completo.
+2. Administración > Pedidos, detalle de un pedido elegible con el mismo formulario y estado visible.
+3. Bandeja de solicitudes en Caja y Administración, mostrando código de pedido, producto, motivo, responsable, fecha, importe total y ambos estados.
+4. Confirmación previa de resolución que advierte la devolución total/manual; después, el pago reembolsado y el historial de la solicitud/resolución consultado por el código del pedido.
+5. Bandeja en vista de teléfono o tablet, verificando el desplazamiento horizontal de la tabla y los controles utilizables.
+
+No presentar una devolución bancaria automática: el personal realiza la devolución por el medio correspondiente y Web registra el resultado confirmado por la API.

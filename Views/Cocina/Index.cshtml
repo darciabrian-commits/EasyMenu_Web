@@ -46,8 +46,10 @@
             }
         }
 
-        function mostrarMensaje(mensaje) {
+        function mostrarMensaje(mensaje, tipo = "danger") {
             mensajeAccion.textContent = mensaje;
+            mensajeAccion.classList.remove("alert-danger", "alert-success");
+            mensajeAccion.classList.add(tipo === "success" ? "alert-success" : "alert-danger");
             mensajeAccion.classList.remove("d-none");
         }
 
@@ -56,8 +58,12 @@
             if (!formulario) return;
 
             evento.preventDefault();
+            if (!formulario.reportValidity()) return;
+            const esSolicitudReembolso = formulario.matches("[data-solicitar-reembolso]");
             const boton = formulario.querySelector("button[type='submit']");
+            const textoOriginal = boton.textContent;
             boton.disabled = true;
+            boton.textContent = esSolicitudReembolso ? "Enviando..." : textoOriginal;
             mensajeAccion.classList.add("d-none");
 
             try {
@@ -74,15 +80,23 @@
 
                 const resultado = await respuesta.json();
                 if (!respuesta.ok) {
+                    if (esSolicitudReembolso) await refrescarTablero();
                     mostrarMensaje(resultado.mensaje || "No fue posible cambiar el estado del pedido.");
                     return;
                 }
 
                 await refrescarTablero();
+                if (esSolicitudReembolso) {
+                    mostrarMensaje(resultado.mensaje || "Solicitud de reembolso registrada.", "success");
+                }
             } catch {
-                mostrarMensaje("No fue posible conectar con el servidor. Inténtalo nuevamente.");
+                if (esSolicitudReembolso) await refrescarTablero();
+                mostrarMensaje(esSolicitudReembolso
+                    ? "El resultado de la solicitud no se pudo confirmar. Actualiza el tablero antes de volver a intentarlo."
+                    : "No fue posible conectar con el servidor. Inténtalo nuevamente.");
             } finally {
                 boton.disabled = false;
+                boton.textContent = textoOriginal;
             }
         });
 

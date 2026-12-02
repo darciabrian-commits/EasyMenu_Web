@@ -36,4 +36,24 @@
             SiguienteEstado = "ENTREGADO"
         })
     </div>
+    <div class="col-12 col-lg-4">
+        @await Html.PartialAsync("_ColumnaPedidos", new EasyMenu.Web.Models.ColumnaPedidosViewModel
+        {
+            Titulo = "Entregados",
+            Pedidos = Model.Entregados,
+            TextoBoton = "",
+            EstadoActual = "ENTREGADO",
+            SiguienteEstado = ""
+        })
+    </div>
+    <div class="col-12">
+        @await Html.PartialAsync("_ColumnaPedidos", new EasyMenu.Web.Models.ColumnaPedidosViewModel
+        {
+            Titulo = "Pendientes de reembolso",
+            Pedidos = Model.PendientesReembolso,
+            TextoBoton = "",
+            EstadoActual = "PENDIENTE_REEMBOLSO",
+            SiguienteEstado = ""
+        })
+    </div>
 </div>

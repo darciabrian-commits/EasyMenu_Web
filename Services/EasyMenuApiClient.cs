@@ -116,6 +116,44 @@ public sealed class EasyMenuApiClient(HttpClient httpClient)
         return await httpClient.SendAsync(request, cancellationToken);
     }
 
+    public async Task<HttpResponseMessage> ObtenerPagosAsync(
+        string token,
+        CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Get, "pagos");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await httpClient.SendAsync(request, cancellationToken);
+    }
+
+    public async Task<HttpResponseMessage> ObtenerPagoAsync(
+        string pagoId,
+        string token,
+        CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(
+            HttpMethod.Get,
+            $"pagos/{Uri.EscapeDataString(pagoId)}");
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await httpClient.SendAsync(request, cancellationToken);
+    }
+
+    public async Task<HttpResponseMessage> SolicitarReembolsoAsync(
+        long pedidoId,
+        long detallePedidoId,
+        string motivo,
+        string token,
+        CancellationToken cancellationToken = default)
+    {
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post,
+            $"pedidos/{pedidoId}/solicitar-reembolso")
+        {
+            Content = JsonContent.Create(new { detallePedidoId, motivo })
+        };
+        request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+        return await httpClient.SendAsync(request, cancellationToken);
+    }
+
     public async Task<HttpResponseMessage> ReembolsarPagoAsync(
         string pagoId,
         string motivo,

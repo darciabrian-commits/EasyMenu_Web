@@ -1,55 +1,22 @@
 # Contratos pendientes de APIs
 
-Este documento separa el contrato actualmente confirmado de una propuesta para revisión del equipo. Las rutas marcadas como **propuesta** no existen ni se llaman desde EasyMenu_Web. No se implementan como endpoints ficticios.
+Este documento conserva únicamente aspectos de integración aún no verificados o fuera del alcance implementado. HU-13 se verificó contra EasyMenu_API en el commit `a9407e6ae4ac163eea53454d202e076775fe2aab`; no se usa el backend desplegado en Render como fuente de ese contrato.
 
-## HU-13: producto faltante y reembolso
+## HU-13: contrato confirmado e integrado
 
-### Confirmado en EasyMenu_Web
+- **Pedidos:** `GET /api/pedidos` y `GET /api/pedidos/{id}` devuelven `id`, `codigoCorto`, `clienteOMesa`, `estado`, `total`, `fechaHora` y `detalles`. Cada detalle usa `id`, `productoId`, `productoNombre`, `cantidad`, `precioUnitario`, `subtotal` y `notas`. Para la solicitud se envía `detalles[].id` como `detallePedidoId`; no se envía `productoId`.
+- **Solicitud:** `POST /api/pedidos/{pedidoId}/solicitar-reembolso`, JWT y roles `COCINA` o `ADMINISTRADOR`. El JSON es `{ "detallePedidoId": 81, "motivo": "Producto agotado" }`. La respuesta contiene `pedidoId`, `detallePedidoId`, `estadoPedido`, `estadoPago`, `motivo`, `solicitadoPor` y `fechaSolicitud`.
+- **Elegibilidad/idempotencia:** pedido en `RECIBIDO`, `EN_PREPARACION`, `LISTO` o `ENTREGADO` y pago `COMPLETADO`. La API permite una solicitud por pedido, mantiene el pago completado y pasa el pedido a `PENDIENTE_REEMBOLSO`.
+- **Bandeja:** `GET /api/pagos`, JWT y roles `CAJERO` o `ADMINISTRADOR`. Web filtra `estadoPedido=PENDIENTE_REEMBOLSO`; los campos del `PagoDTO` usados son `id`, `pedidoId`, `clienteOMesa`, `montoTotal`, `estado`, `estadoPedido`, `fechaHora`, `motivoReembolso`, `detalleFaltanteId`, `productoFaltanteId`, `productoFaltanteNombre`, `motivoSolicitudReembolso`, `solicitadoPor` y `fechaSolicitudReembolso`. Los metadatos HU-13 pueden ser `null` en pagos históricos.
+- **Consulta del pago:** `GET /api/pagos/{pagoId}` se usa para comprobar el estado antes/después de resolver; `GET /api/pagos/pedido/{pedidoId}` se usa para mostrar el pago y su historial al consultar un pedido desde Caja.
+- **Código de pedido:** no está en `PagoDTO`; Caja/Administración lo obtiene mediante `GET /api/pedidos/{pedidoId}` autenticado.
+- **Resolución:** `PATCH /api/pagos/{pagoId}/reembolsar?motivo=...`, JWT y roles `CAJERO` o `ADMINISTRADOR`. La API devuelve `PagoDTO`; solo se presenta como resuelto cuando `estado` y `estadoPedido` confirman `REEMBOLSADO`. La persona realiza la devolución por el medio de pago correspondiente; Web no inicia una devolución bancaria.
+- **Errores y ambigüedad:** solicitudes y reembolsos no se reintentan automáticamente. Ante conexión, timeout, 5xx o respuesta ilegible tras un POST/PATCH, Web consulta el pedido o el pago antes de aceptar otra operación. `400`, `404`, `409` y `429` conservan su tratamiento; `401/403` llevan al login con aviso.
+- **Pruebas Web:** los fixtures usan los DTO del commit API indicado y cubren IDs, motivos, roles, duplicados, recuperación desde la API, metadatos históricos nulos, resolución y resultados ambiguos. No se crean datos de prueba contra producción.
 
-- Caja consulta cobros por pedido, muestra métodos/total/estado y permite un reembolso completo de un pago completado.
-- La interfaz envía un motivo de hasta 255 caracteres al endpoint existente `PATCH /api/pagos/{id}/reembolsar?motivo=...`.
-- Para buscar un pedido por código, Caja usa `GET /api/pedidos` con JWT y filtra el listado administrativo por código corto. No usa `GET /api/pedidos/codigo/{codigoCorto}` para cobrar: esa consulta es pública y puede devolver `id` y `clienteOMesa` como `null`. El cobro requiere un ID interno numérico y una consulta de pago concluyente; si la consulta falla, la vista no ofrece un nuevo cobro.
-- Mejora futura para EasyMenu_API: agregar una búsqueda administrativa por código corto, autenticada y limitada a `ADMINISTRADOR`, `CAJERO` y `COCINA`, para no tener que descargar el listado completo. No existe ni se invoca ese endpoint actualmente.
-- Solo CAJERO y ADMINISTRADOR tienen acceso al módulo Caja.
-- Cocina puede avanzar pedidos por sus estados regulares; no hay una acción de “producto faltante”, formulario HU-13, lista de solicitudes pendientes ni flujo de decisión.
-- El Web disponible no contiene una especificación histórica HU-13. Por tanto, Web no puede determinar formalmente quién reporta la falta, qué detalle espera el cajero ni quién autoriza la decisión.
-- Según el contexto entregado, `SolicitarReembolsoRequestDTO` está vacío y `PENDIENTE_REEMBOLSO` no está conectado a un flujo. El endpoint de reembolso existente solo describe reembolso completo y no acredita que cierre/cancele un pedido o procese una devolución bancaria.
+No queda pendiente en EasyMenu_Web la integración de las rutas y campos HU-13 anteriores.
 
-### Propuesta de contrato para aprobación (no implementada)
-
-Antes de construir HU-13, el equipo de producto/API debe aprobar los roles. Flujo candidato, no confirmado: COCINA registra el faltante y CAJERO o ADMINISTRADOR revisa y decide; al aprobar, se registra el reembolso completo con el endpoint ya existente. Si la historia requiere otros roles, sustituir esta propuesta antes de implementar.
-
-1. **Registrar el faltante** — propuesta: `POST /api/pedidos/{pedidoId}/solicitudes-reembolso`.
-
-   ```json
-   {
-     "productosFaltantes": [
-       { "productoId": 123, "cantidad": 1 }
-     ],
-     "observaciones": "Detalle opcional"
-   }
-   ```
-
-   Validación API necesaria: pedido existente y pagado; producto asociado al pedido; cantidad positiva y no superior a la pedida; identidad del usuario obtenida de JWT, no aceptada como identidad libre del navegador. La respuesta debe incluir identificador de solicitud, código de pedido, productos/cantidades, reportante, fecha y estado `PENDIENTE_REEMBOLSO`. No incluir importes parciales ni simular cálculo de devolución.
-
-2. **Consultar solicitudes para caja** — propuesta: `GET /api/solicitudes-reembolso?estado=PENDIENTE_REEMBOLSO`. Restringir a los roles aprobados y devolver la información necesaria para reconocer el pedido y el producto faltante.
-
-3. **Resolver una solicitud** — propuesta: `PATCH /api/solicitudes-reembolso/{id}/resolver`, con decisión y motivo de decisión. La API debe autorizar al rol aprobado, impedir doble resolución y hacer atómica la transición. Al aprobar, relacionar la solicitud con el pago y registrar el reembolso completo usando las reglas del endpoint existente; rechazar no debe reembolsar.
-
-   ```json
-   {
-     "decision": "APROBAR",
-     "motivo": "Producto reportado como faltante"
-   }
-   ```
-
-   La respuesta debe identificar solicitud y pago, informar los estados finales reales y el motivo. Los estados/códigos exactos, cardinalidad de productos y límites de observaciones requieren definición API. El endpoint existente `PATCH /api/pagos/{id}/reembolsar?motivo=...` no debe alterarse para aparentar esta asociación hasta acordar el contrato.
-
-### Cambios requeridos antes de implementar HU-13
-
-- EasyMenu_API: definir DTO no vacío, persistencia/auditoría, endpoints de registro/listado/resolución, autorización por rol, relación pedido-producto-pago, transiciones de estado y respuesta idempotente para solicitudes duplicadas. Definir explícitamente si resolver una solicitud cancela pedido o solo reembolsa; Web no debe asumirlo.
-- EasyMenu_Web: agregar pantalla de registro para el rol autorizado; una bandeja/detalle para CAJERO/ADMINISTRADOR; confirmación de decisión; mensajes de conflicto y refresco del estado solo tras respuesta confirmada.
-- La Web debe tratar timeout/5xx de una resolución como resultado ambiguo, consultar el estado de la solicitud antes de permitir reenvío y no duplicar el reembolso.
+Sigue como mejora futura, fuera de HU-13, una búsqueda autenticada de pedidos por código corto para no descargar el listado completo en Caja. Web conserva el flujo existente de `GET /api/pedidos` y filtra el código localmente; no se ha agregado una ruta ficticia.
 
 ## Zona horaria del resumen y fechas de pedidos
 

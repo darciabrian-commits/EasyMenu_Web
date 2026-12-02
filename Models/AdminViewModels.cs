@@ -29,6 +29,7 @@ public sealed class PedidoAdminViewModel
 
 public sealed class ProductoPedidoAdminViewModel
 {
+    public string Id { get; init; } = string.Empty;
     public string Nombre { get; init; } = string.Empty;
     public string Cantidad { get; init; } = string.Empty;
     public decimal PrecioUnitario { get; init; }

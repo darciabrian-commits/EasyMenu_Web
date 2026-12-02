@@ -1,0 +1,72 @@
+@model EasyMenu.Web.Models.SolicitudesReembolsoViewModel
+
+@if (!string.IsNullOrWhiteSpace(Model.Mensaje))
+{
+    <div class="alert alert-warning" role="alert">@Model.Mensaje</div>
+}
+
+@if (Model.Solicitudes.Count == 0)
+{
+    <p class="text-secondary mb-0">No hay solicitudes pendientes de reembolso.</p>
+}
+else
+{
+    <div class="alert alert-info" role="note">
+        El reembolso es por el importe total del pedido. Realiza la devolución por el medio de pago correspondiente; EasyMenu solo registra la operación.
+    </div>
+    <div class="table-responsive">
+        <table class="table table-hover align-middle">
+            <thead>
+                <tr>
+                    <th scope="col">Pedido</th>
+                    <th scope="col">Producto faltante</th>
+                    <th scope="col">Motivo</th>
+                    <th scope="col">Responsable</th>
+                    <th scope="col">Fecha</th>
+                    <th scope="col" class="text-end">Importe total</th>
+                    <th scope="col">Estado pedido / pago</th>
+                    <th scope="col">Resolución</th>
+                </tr>
+            </thead>
+            <tbody>
+                @foreach (var solicitud in Model.Solicitudes)
+                {
+                    <tr>
+                        <th scope="row">
+                            <span>@solicitud.CodigoPedido</span>
+                            <span class="d-block small text-secondary">@solicitud.ClienteOMesa</span>
+                        </th>
+                        <td>@solicitud.ProductoFaltante</td>
+                        <td>@solicitud.MotivoSolicitud</td>
+                        <td>@solicitud.Responsable</td>
+                        <td class="text-nowrap">@(solicitud.FechaSolicitud?.ToString("dd/MM/yyyy HH:mm") ?? "Sin fecha")</td>
+                        <td class="text-end text-nowrap">@solicitud.ImporteTotal.ToString("C2", System.Globalization.CultureInfo.GetCultureInfo("en-US"))</td>
+                        <td>
+                            <span class="badge text-bg-warning">@solicitud.EstadoPedido</span>
+                            <span class="badge text-bg-secondary">@solicitud.EstadoPago</span>
+                        </td>
+                        <td>
+                            @if (solicitud.PuedeResolver)
+                            {
+                                <form asp-controller="Caja" asp-action="Reembolsar" method="post"
+                                      data-resolver-reembolso
+                                      data-total="@solicitud.ImporteTotal.ToString(System.Globalization.CultureInfo.InvariantCulture)">
+                                    @Html.AntiForgeryToken()
+                                    <input type="hidden" name="pagoId" value="@solicitud.PagoId" />
+                                    <label class="form-label" for="motivo-resolucion-@solicitud.PagoId">Motivo de resolución</label>
+                                    <textarea id="motivo-resolucion-@solicitud.PagoId" name="motivo"
+                                              class="form-control mb-2" rows="2" maxlength="255" required></textarea>
+                                    <button class="btn btn-danger btn-sm" type="submit">Registrar reembolso total</button>
+                                </form>
+                            }
+                            else
+                            {
+                                <span class="text-secondary">No se puede resolver con los datos actuales.</span>
+                            }
+                        </td>
+                    </tr>
+                }
+            </tbody>
+        </table>
+    </div>
+}
