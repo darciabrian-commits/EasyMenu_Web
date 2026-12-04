@@ -4,7 +4,7 @@
 
 <h1>Cocina</h1>
 
-<div id="mensaje-accion" class="alert alert-danger d-none" role="alert"></div>
+<div id="mensaje-accion" class="alert alert-danger d-none" role="alert" aria-live="polite"></div>
 <div id="tablero-cocina" aria-live="polite">
     <div class="d-flex align-items-center gap-2 text-secondary" role="status">
         <span class="spinner-border spinner-border-sm" aria-hidden="true"></span>
@@ -18,16 +18,31 @@
         const mensajeAccion = document.getElementById("mensaje-accion");
         const urlTablero = '@Url.Action("Tablero", "Cocina")';
         let actualizando = false;
+        let controladorRefresco = null;
+        let versionRefresco = 0;
+        let accionEnCurso = false;
+        let actualizacionPendiente = false;
+        let pestanaSeleccionada = "recibidos";
+        let busquedaEntregados = "";
 
-        async function refrescarTablero() {
-            if (actualizando) return;
+        function refrescarTablero() {
+            actualizacionPendiente = true;
+            intentarRefrescoPendiente();
+        }
+
+        async function ejecutarRefresco() {
             actualizando = true;
+            const versionActual = ++versionRefresco;
+            const controlador = new AbortController();
+            controladorRefresco = controlador;
 
             try {
                 const respuesta = await fetch(urlTablero, {
-                    headers: { "X-Requested-With": "XMLHttpRequest" }
+                    headers: { "X-Requested-With": "XMLHttpRequest" },
+                    signal: controlador.signal
                 });
 
+                if (controlador.signal.aborted || versionActual !== versionRefresco) return;
                 if (respuesta.redirected) {
                     window.location.href = respuesta.url;
                     return;
@@ -37,13 +52,90 @@
                     throw new Error("No fue posible actualizar los pedidos.");
                 }
 
-                tablero.innerHTML = await respuesta.text();
-                mensajeAccion.classList.add("d-none");
+                const contenido = await respuesta.text();
+                if (controlador.signal.aborted || versionActual !== versionRefresco
+                    || accionEnCurso || formularioAbierto()) return;
+
+                const posicionDesplazamiento = window.scrollY;
+                const busquedaEnfocada = document.activeElement?.matches("[data-busqueda-entregados]") === true;
+                const inicioSeleccion = busquedaEnfocada ? document.activeElement.selectionStart : null;
+                const finSeleccion = busquedaEnfocada ? document.activeElement.selectionEnd : null;
+                tablero.innerHTML = contenido;
+                aplicarPestanaSeleccionada();
+                aplicarBusquedaEntregados();
+                window.scrollTo(0, posicionDesplazamiento);
+
+                if (busquedaEnfocada) {
+                    const entrada = tablero.querySelector("[data-busqueda-entregados]");
+                    entrada?.focus({ preventScroll: true });
+                    if (inicioSeleccion !== null && finSeleccion !== null) {
+                        entrada?.setSelectionRange(inicioSeleccion, finSeleccion);
+                    }
+                }
             } catch (error) {
-                mostrarMensaje(error.message);
+                if (error.name !== "AbortError" && versionActual === versionRefresco) {
+                    mostrarMensaje(error.message || "No fue posible actualizar los pedidos.");
+                }
             } finally {
-                actualizando = false;
+                if (controladorRefresco === controlador) {
+                    controladorRefresco = null;
+                    actualizando = false;
+                }
+                intentarRefrescoPendiente();
             }
+        }
+
+        function formularioAbierto() {
+            return tablero.querySelector("details[open]") !== null;
+        }
+
+        function invalidarRefresco() {
+            versionRefresco++;
+            actualizacionPendiente = true;
+            controladorRefresco?.abort();
+        }
+
+        function intentarRefrescoPendiente() {
+            if (!actualizacionPendiente || actualizando || accionEnCurso || formularioAbierto()) return;
+            actualizacionPendiente = false;
+            void ejecutarRefresco();
+        }
+
+        function aplicarPestanaSeleccionada() {
+            const pestanas = tablero.querySelectorAll("[data-cocina-tab]");
+            const paneles = tablero.querySelectorAll("[data-cocina-panel]");
+
+            if (!tablero.querySelector(`[data-cocina-tab="${pestanaSeleccionada}"]`)) {
+                pestanaSeleccionada = "recibidos";
+            }
+
+            pestanas.forEach(pestana => {
+                const seleccionada = pestana.dataset.cocinaTab === pestanaSeleccionada;
+                pestana.classList.toggle("active", seleccionada);
+                pestana.setAttribute("aria-selected", String(seleccionada));
+                pestana.tabIndex = seleccionada ? 0 : -1;
+            });
+            paneles.forEach(panel => {
+                panel.hidden = panel.dataset.cocinaPanel !== pestanaSeleccionada;
+            });
+        }
+
+        function aplicarBusquedaEntregados() {
+            const termino = busquedaEntregados.trim().toLocaleLowerCase();
+            const pedidos = tablero.querySelectorAll("[data-cocina-panel='entregados'] [data-pedido-cocina]");
+            let visibles = 0;
+
+            const entrada = tablero.querySelector("[data-busqueda-entregados]");
+            if (entrada && entrada.value !== busquedaEntregados) entrada.value = busquedaEntregados;
+
+            pedidos.forEach(pedido => {
+                const coincide = pedido.dataset.busqueda.toLocaleLowerCase().includes(termino);
+                pedido.classList.toggle("d-none", !coincide);
+                if (coincide) visibles++;
+            });
+
+            const sinResultados = tablero.querySelector("[data-sin-resultados-entregados]");
+            sinResultados?.classList.toggle("d-none", termino.length === 0 || visibles > 0);
         }
 
         function mostrarMensaje(mensaje, tipo = "danger") {
@@ -53,18 +145,77 @@
             mensajeAccion.classList.remove("d-none");
         }
 
+        tablero.addEventListener("click", evento => {
+            const pestana = evento.target.closest("[data-cocina-tab]");
+            if (pestana) {
+                pestanaSeleccionada = pestana.dataset.cocinaTab;
+                aplicarPestanaSeleccionada();
+                return;
+            }
+
+            const resumen = evento.target.closest("details > summary");
+            if (resumen) invalidarRefresco();
+
+            const cancelar = evento.target.closest("[data-cerrar-formulario]");
+            if (cancelar) {
+                cancelar.closest("details").open = false;
+                actualizacionPendiente = true;
+            }
+        });
+
+        tablero.addEventListener("input", evento => {
+            if (!evento.target.matches("[data-busqueda-entregados]")) return;
+            busquedaEntregados = evento.target.value;
+            aplicarBusquedaEntregados();
+        });
+
+        tablero.addEventListener("keydown", evento => {
+            const pestana = evento.target.closest("[data-cocina-tab]");
+            if (!pestana) return;
+
+            const pestanas = [...tablero.querySelectorAll("[data-cocina-tab]")];
+            const indice = pestanas.indexOf(pestana);
+            const siguiente = evento.key === "ArrowRight" ? (indice + 1) % pestanas.length
+                : evento.key === "ArrowLeft" ? (indice + pestanas.length - 1) % pestanas.length
+                : evento.key === "Home" ? 0
+                : evento.key === "End" ? pestanas.length - 1
+                : -1;
+            if (siguiente < 0) return;
+
+            evento.preventDefault();
+            pestanas[siguiente].click();
+            pestanas[siguiente].focus();
+        });
+
+        tablero.addEventListener("toggle", evento => {
+            if (!(evento.target instanceof HTMLDetailsElement)) return;
+            if (evento.target.open) {
+                invalidarRefresco();
+            } else {
+                intentarRefrescoPendiente();
+            }
+        }, true);
+
         tablero.addEventListener("submit", async evento => {
             const formulario = evento.target.closest("form");
             if (!formulario) return;
 
             evento.preventDefault();
             if (!formulario.reportValidity()) return;
+            if (accionEnCurso) {
+                mostrarMensaje("Espera a que termine la solicitud en curso antes de enviar otra.");
+                return;
+            }
+
             const esSolicitudReembolso = formulario.matches("[data-solicitar-reembolso]");
             const boton = formulario.querySelector("button[type='submit']");
             const textoOriginal = boton.textContent;
+            let actualizarAlTerminar = true;
+            accionEnCurso = true;
+            invalidarRefresco();
             boton.disabled = true;
-            boton.textContent = esSolicitudReembolso ? "Enviando..." : textoOriginal;
-            mensajeAccion.classList.add("d-none");
+            boton.textContent = esSolicitudReembolso ? "Enviando solicitud..." : textoOriginal;
+            formulario.setAttribute("aria-busy", "true");
 
             try {
                 const respuesta = await fetch(formulario.action, {
@@ -74,29 +225,45 @@
                 });
 
                 if (respuesta.redirected) {
+                    actualizarAlTerminar = false;
                     window.location.href = respuesta.url;
                     return;
                 }
 
                 const resultado = await respuesta.json();
                 if (!respuesta.ok) {
-                    if (esSolicitudReembolso) await refrescarTablero();
+                    if (esSolicitudReembolso) {
+                        if (respuesta.status >= 500) {
+                            formulario.closest("details").open = false;
+                        } else {
+                            actualizarAlTerminar = false;
+                            actualizacionPendiente = true;
+                        }
+                    }
                     mostrarMensaje(resultado.mensaje || "No fue posible cambiar el estado del pedido.");
                     return;
                 }
 
-                await refrescarTablero();
                 if (esSolicitudReembolso) {
                     mostrarMensaje(resultado.mensaje || "Solicitud de reembolso registrada.", "success");
+                    formulario.closest("details").open = false;
                 }
             } catch {
-                if (esSolicitudReembolso) await refrescarTablero();
-                mostrarMensaje(esSolicitudReembolso
-                    ? "El resultado de la solicitud no se pudo confirmar. Actualiza el tablero antes de volver a intentarlo."
-                    : "No fue posible conectar con el servidor. Inténtalo nuevamente.");
+                if (esSolicitudReembolso) {
+                    formulario.closest("details").open = false;
+                    mostrarMensaje("El resultado de la solicitud no se pudo confirmar. Revisa el tablero antes de volver a intentarlo.");
+                } else {
+                    mostrarMensaje("No fue posible conectar con el servidor. Inténtalo nuevamente.");
+                }
             } finally {
                 boton.disabled = false;
                 boton.textContent = textoOriginal;
+                formulario.removeAttribute("aria-busy");
+                accionEnCurso = false;
+                if (actualizarAlTerminar) {
+                    actualizacionPendiente = true;
+                }
+                intentarRefrescoPendiente();
             }
         });
 

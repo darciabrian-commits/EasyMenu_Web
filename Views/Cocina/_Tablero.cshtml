@@ -5,8 +5,33 @@
     <div class="alert alert-danger" role="alert">@Model.Mensaje</div>
 }
 
-<div class="row g-3">
-    <div class="col-12 col-lg-4">
+<div data-cocina-tabs>
+    <div class="nav nav-tabs d-flex flex-wrap mb-3" role="tablist" aria-label="Etapas de cocina"
+         aria-orientation="horizontal">
+        <button id="pestana-recibidos" class="nav-link flex-grow-1 active" type="button" role="tab"
+                aria-controls="panel-recibidos" aria-selected="true" tabindex="0" data-cocina-tab="recibidos">
+            Recibidos <span class="badge text-bg-secondary">@Model.Recibidos.Count</span>
+        </button>
+        <button id="pestana-en-preparacion" class="nav-link flex-grow-1" type="button" role="tab"
+                aria-controls="panel-en-preparacion" aria-selected="false" tabindex="-1" data-cocina-tab="en-preparacion">
+            En preparación <span class="badge text-bg-secondary">@Model.EnPreparacion.Count</span>
+        </button>
+        <button id="pestana-listos" class="nav-link flex-grow-1" type="button" role="tab"
+                aria-controls="panel-listos" aria-selected="false" tabindex="-1" data-cocina-tab="listos">
+            Listos <span class="badge text-bg-secondary">@Model.Listos.Count</span>
+        </button>
+        <button id="pestana-entregados" class="nav-link flex-grow-1" type="button" role="tab"
+                aria-controls="panel-entregados" aria-selected="false" tabindex="-1" data-cocina-tab="entregados">
+            Entregados <span class="badge text-bg-secondary">@Model.Entregados.Count</span>
+        </button>
+        <button id="pestana-reembolsos" class="nav-link flex-grow-1" type="button" role="tab"
+                aria-controls="panel-reembolsos" aria-selected="false" tabindex="-1" data-cocina-tab="reembolsos">
+            Pendientes de reembolso <span class="badge text-bg-secondary">@Model.PendientesReembolso.Count</span>
+        </button>
+    </div>
+
+    <section id="panel-recibidos" role="tabpanel" aria-labelledby="pestana-recibidos"
+             data-cocina-panel="recibidos" tabindex="0">
         @await Html.PartialAsync("_ColumnaPedidos", new EasyMenu.Web.Models.ColumnaPedidosViewModel
         {
             Titulo = "Recibidos",
@@ -15,8 +40,10 @@
             EstadoActual = "RECIBIDO",
             SiguienteEstado = "EN_PREPARACION"
         })
-    </div>
-    <div class="col-12 col-lg-4">
+    </section>
+
+    <section id="panel-en-preparacion" role="tabpanel" aria-labelledby="pestana-en-preparacion"
+             data-cocina-panel="en-preparacion" hidden tabindex="0">
         @await Html.PartialAsync("_ColumnaPedidos", new EasyMenu.Web.Models.ColumnaPedidosViewModel
         {
             Titulo = "En preparación",
@@ -25,8 +52,10 @@
             EstadoActual = "EN_PREPARACION",
             SiguienteEstado = "LISTO"
         })
-    </div>
-    <div class="col-12 col-lg-4">
+    </section>
+
+    <section id="panel-listos" role="tabpanel" aria-labelledby="pestana-listos"
+             data-cocina-panel="listos" hidden tabindex="0">
         @await Html.PartialAsync("_ColumnaPedidos", new EasyMenu.Web.Models.ColumnaPedidosViewModel
         {
             Titulo = "Listos",
@@ -35,25 +64,37 @@
             EstadoActual = "LISTO",
             SiguienteEstado = "ENTREGADO"
         })
-    </div>
-    <div class="col-12 col-lg-4">
+    </section>
+
+    <section id="panel-entregados" role="tabpanel" aria-labelledby="pestana-entregados"
+             data-cocina-panel="entregados" hidden tabindex="0">
+        <div class="mb-3">
+            <label class="form-label" for="busqueda-entregados">Buscar por código o cliente/mesa</label>
+            <input id="busqueda-entregados" class="form-control" type="search" autocomplete="off"
+                   placeholder="Ej.: ABC123 o Mesa 4" data-busqueda-entregados />
+        </div>
         @await Html.PartialAsync("_ColumnaPedidos", new EasyMenu.Web.Models.ColumnaPedidosViewModel
         {
             Titulo = "Entregados",
             Pedidos = Model.Entregados,
             TextoBoton = "",
             EstadoActual = "ENTREGADO",
-            SiguienteEstado = ""
+            SiguienteEstado = "",
+            EsCompacta = true
         })
-    </div>
-    <div class="col-12">
+        <p class="text-secondary d-none" data-sin-resultados-entregados>No hay pedidos que coincidan con la búsqueda.</p>
+    </section>
+
+    <section id="panel-reembolsos" role="tabpanel" aria-labelledby="pestana-reembolsos"
+             data-cocina-panel="reembolsos" hidden tabindex="0">
         @await Html.PartialAsync("_ColumnaPedidos", new EasyMenu.Web.Models.ColumnaPedidosViewModel
         {
             Titulo = "Pendientes de reembolso",
             Pedidos = Model.PendientesReembolso,
             TextoBoton = "",
             EstadoActual = "PENDIENTE_REEMBOLSO",
-            SiguienteEstado = ""
+            SiguienteEstado = "",
+            EsCompacta = true
         })
-    </div>
+    </section>
 </div>

@@ -33,4 +33,5 @@ public sealed class ColumnaPedidosViewModel
     public string TextoBoton { get; init; } = string.Empty;
     public string EstadoActual { get; init; } = string.Empty;
     public string SiguienteEstado { get; init; } = string.Empty;
+    public bool EsCompacta { get; init; }
 }

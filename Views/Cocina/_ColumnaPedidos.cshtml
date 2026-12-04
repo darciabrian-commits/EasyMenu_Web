@@ -10,17 +10,19 @@
 
     @foreach (var pedido in Model.Pedidos)
     {
-        <article class="card mb-3">
-            <div class="card-body">
+        <article class="card @(Model.EsCompacta ? "mb-2" : "mb-3")"
+                 data-pedido-cocina
+                 data-busqueda="@($"{pedido.CodigoCorto} {pedido.ClienteOMesa}")">
+            <div class="card-body @(Model.EsCompacta ? "p-3" : "")">
                 <h3 class="h5 card-title">@pedido.CodigoCorto</h3>
                 @if (!string.IsNullOrWhiteSpace(pedido.ClienteOMesa))
                 {
-                    <p class="card-text text-secondary">@pedido.ClienteOMesa</p>
+                    <p class="card-text text-secondary mb-2">@pedido.ClienteOMesa</p>
                 }
 
                 @if (pedido.Productos.Count > 0)
                 {
-                    <ul class="list-group list-group-flush mb-3">
+                    <ul class="list-group list-group-flush mb-3 @(Model.EsCompacta ? "small" : "")">
                         @foreach (var producto in pedido.Productos)
                         {
                             <li class="list-group-item px-0">
@@ -82,7 +84,12 @@
                                         Confirmo que la solicitud corresponde al reembolso completo del pedido.
                                     </label>
                                 </div>
-                                <button class="btn btn-danger" type="submit">Enviar solicitud</button>
+                                <div class="d-flex flex-wrap gap-2">
+                                    <button class="btn btn-danger" type="submit">Enviar solicitud</button>
+                                    <button class="btn btn-outline-secondary" type="button" data-cerrar-formulario>
+                                        Cancelar
+                                    </button>
+                                </div>
                             </form>
                         </details>
                     }

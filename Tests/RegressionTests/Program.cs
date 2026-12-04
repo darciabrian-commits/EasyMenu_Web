@@ -1,6 +1,7 @@
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Globalization;
 using System.Diagnostics.CodeAnalysis;
 using System.ComponentModel.DataAnnotations;
@@ -78,6 +79,8 @@ await Ejecutar("HU-13 conserva errores HTTP y consulta antes de enviar", Solicit
 await Ejecutar("HU-13 reconcilia solicitudes ambiguas sin reenviar", SolicitudReembolsoResuelveResultadoAmbiguo);
 await Ejecutar("Caja recupera solicitudes pendientes desde la API", SolicitudesReembolsoSeRecuperanDesdeApi);
 await Ejecutar("pagos históricos aceptan metadatos HU-13 nulos", PagoHistoricoAceptaMetadatosNulos);
+await Ejecutar("Cocina separa las cinco etapas en pestañas y paneles", CocinaVistaContieneCincoPestanasPorEstado);
+await Ejecutar("Cocina conserva formularios y estado de pestaña durante el refresco", CocinaVistaConservaEdicionYPestana);
 await Ejecutar("Caja confirma la resolución con el DTO real", ReembolsoConfirmaEstadoFinal);
 await Ejecutar("Caja reconcilia respuestas ambiguas antes de repetir", ReembolsoResuelveResultadoAmbiguo);
 await Ejecutar("Cocina muestra solicitudes pendientes y bloquea su avance", CocinaBloqueaPedidosPendientesReembolso);
@@ -2041,6 +2044,133 @@ static async Task CocinaBloqueaPedidosPendientesReembolso()
     var resultado = await controller.CambiarEstado("42", "LISTO", "ENTREGADO", CancellationToken.None);
     Verificar(resultado is ConflictObjectResult,
         "Cocina pudo realizar una acción normal sobre un pedido pendiente de reembolso.");
+}
+
+static Task CocinaVistaContieneCincoPestanasPorEstado()
+{
+    var directorio = new DirectoryInfo(AppContext.BaseDirectory);
+    while (directorio is not null
+           && !File.Exists(Path.Combine(directorio.FullName, "EasyMenu.Web.csproj")))
+    {
+        directorio = directorio.Parent;
+    }
+
+    Verificar(directorio is not null, "No se encontró la raíz del proyecto para validar la vista de Cocina.");
+    var vista = File.ReadAllText(Path.Combine(directorio!.FullName, "Views", "Cocina", "_Tablero.cshtml"));
+    var columna = File.ReadAllText(Path.Combine(directorio.FullName, "Views", "Cocina", "_ColumnaPedidos.cshtml"));
+    var etapas = new[]
+    {
+        (Clave: "recibidos", Propiedad: "Recibidos", Accion: "Preparar", Actual: "RECIBIDO", Siguiente: "EN_PREPARACION"),
+        (Clave: "en-preparacion", Propiedad: "EnPreparacion", Accion: "Marcar listo", Actual: "EN_PREPARACION", Siguiente: "LISTO"),
+        (Clave: "listos", Propiedad: "Listos", Accion: "Entregar", Actual: "LISTO", Siguiente: "ENTREGADO"),
+        (Clave: "entregados", Propiedad: "Entregados", Accion: "", Actual: "ENTREGADO", Siguiente: ""),
+        (Clave: "reembolsos", Propiedad: "PendientesReembolso", Accion: "", Actual: "PENDIENTE_REEMBOLSO", Siguiente: "")
+    };
+
+    var clavesPestanas = Regex.Matches(vista, "data-cocina-tab=\"([^\"]+)\"")
+        .Select(coincidencia => coincidencia.Groups[1].Value);
+    var clavesPaneles = Regex.Matches(vista, "data-cocina-panel=\"([^\"]+)\"")
+        .Select(coincidencia => coincidencia.Groups[1].Value);
+    Verificar(clavesPestanas.SequenceEqual(etapas.Select(etapa => etapa.Clave))
+        && clavesPaneles.SequenceEqual(etapas.Select(etapa => etapa.Clave)),
+        "No existen exactamente las cinco pestañas y paneles de Cocina, en el orden esperado.");
+    Verificar(!vista.Contains("activos", StringComparison.Ordinal),
+        "La vista conserva referencias obsoletas a la pestaña de pedidos activos.");
+
+    foreach (var etapa in etapas)
+    {
+        var inicioPanel = vista.IndexOf($"<section id=\"panel-{etapa.Clave}\"", StringComparison.Ordinal);
+        var finPanel = inicioPanel < 0 ? -1 : vista.IndexOf("</section>", inicioPanel, StringComparison.Ordinal);
+        Verificar(inicioPanel >= 0 && finPanel > inicioPanel,
+            $"Falta el panel correctamente cerrado para {etapa.Clave}.");
+        var contenidoPanel = vista[inicioPanel..finPanel];
+        var propiedades = Regex.Matches(contenidoPanel, @"Pedidos\s*=\s*Model\.(\w+)")
+            .Select(coincidencia => coincidencia.Groups[1].Value);
+        Verificar(propiedades.SequenceEqual([etapa.Propiedad]),
+            $"El panel {etapa.Clave} incluye estados ajenos o no muestra su modelo.");
+        Verificar(contenidoPanel.Contains($"EstadoActual = \"{etapa.Actual}\"", StringComparison.Ordinal),
+            $"El panel {etapa.Clave} no conserva su estado actual.");
+        if (etapa.Siguiente.Length > 0)
+        {
+            Verificar(contenidoPanel.Contains($"TextoBoton = \"{etapa.Accion}\"", StringComparison.Ordinal)
+                && contenidoPanel.Contains($"SiguienteEstado = \"{etapa.Siguiente}\"", StringComparison.Ordinal),
+                $"El panel {etapa.Clave} no conserva su acción y estado siguiente.");
+        }
+
+        Verificar(vista.Contains($"@Model.{etapa.Propiedad}.Count", StringComparison.Ordinal)
+            && vista.Contains($"aria-controls=\"panel-{etapa.Clave}\"", StringComparison.Ordinal)
+            && vista.Contains($"aria-labelledby=\"pestana-{etapa.Clave}\"", StringComparison.Ordinal),
+            $"La pestaña {etapa.Clave} no tiene contador o referencias ARIA correctas.");
+    }
+
+    Verificar(vista.Contains("role=\"tablist\"", StringComparison.Ordinal)
+        && vista.Contains("role=\"tab\"", StringComparison.Ordinal)
+        && vista.Contains("role=\"tabpanel\"", StringComparison.Ordinal)
+        && vista.Contains("d-flex flex-wrap", StringComparison.Ordinal)
+        && vista.Contains("tabindex=\"0\"", StringComparison.Ordinal),
+        "Faltan semántica accesible de pestañas o navegación adaptable.");
+    Verificar(vista.Contains("data-busqueda-entregados", StringComparison.Ordinal)
+        && vista.Contains("EsCompacta = true", StringComparison.Ordinal)
+        && columna.Contains("data-busqueda=", StringComparison.Ordinal)
+        && columna.Contains("Model.EsCompacta", StringComparison.Ordinal),
+        "Se perdió la búsqueda o la presentación compacta.");
+    Verificar(Regex.Matches(vista, @"<section\b").Count == 5
+        && Regex.Matches(vista, @"</section>").Count == 5,
+        "El panel de reembolsos no cierra sus elementos Razor correctamente.");
+
+    return Task.CompletedTask;
+}
+
+static Task CocinaVistaConservaEdicionYPestana()
+{
+    var directorio = new DirectoryInfo(AppContext.BaseDirectory);
+    while (directorio is not null
+           && !File.Exists(Path.Combine(directorio.FullName, "EasyMenu.Web.csproj")))
+    {
+        directorio = directorio.Parent;
+    }
+
+    Verificar(directorio is not null, "No se encontró la raíz del proyecto para validar la vista de Cocina.");
+    var vista = File.ReadAllText(Path.Combine(directorio!.FullName, "Views", "Cocina", "Index.cshtml"));
+    var inicioPestana = vista.IndexOf("let pestanaSeleccionada = \"recibidos\"", StringComparison.Ordinal);
+    var refresco = vista.IndexOf("function refrescarTablero()", StringComparison.Ordinal);
+    var ejecutarRefresco = vista.IndexOf("async function ejecutarRefresco()", StringComparison.Ordinal);
+    var intentoPendiente = vista.IndexOf("function intentarRefrescoPendiente()", StringComparison.Ordinal);
+    var inicioReemplazo = vista.IndexOf("tablero.innerHTML = contenido;", StringComparison.Ordinal);
+    var restauracionPestana = vista.IndexOf("aplicarPestanaSeleccionada();", inicioReemplazo, StringComparison.Ordinal);
+    var limpiaPendiente = vista.IndexOf("actualizacionPendiente = false;", intentoPendiente, StringComparison.Ordinal);
+    var ejecutaPendiente = vista.IndexOf("void ejecutarRefresco();", intentoPendiente, StringComparison.Ordinal);
+    var proteccionAntesDeReemplazo = inicioReemplazo < 0
+        ? -1
+        : vista.LastIndexOf("versionActual !== versionRefresco", inicioReemplazo, StringComparison.Ordinal);
+
+    Verificar(inicioPestana >= 0 && vista.Contains("pestanaSeleccionada = pestana.dataset.cocinaTab", StringComparison.Ordinal)
+        && vista.Contains("busquedaEntregados = evento.target.value", StringComparison.Ordinal)
+        && restauracionPestana > inicioReemplazo
+        && vista.IndexOf("aplicarBusquedaEntregados();", restauracionPestana, StringComparison.Ordinal) >= 0,
+        "El refresco no conserva la pestaña seleccionada y el texto de búsqueda.");
+    Verificar(refresco >= 0
+        && vista.IndexOf("actualizacionPendiente = true;", refresco, StringComparison.Ordinal) >= 0
+        && vista.IndexOf("intentarRefrescoPendiente();", refresco, StringComparison.Ordinal) >= 0
+        && intentoPendiente >= 0
+        && vista.IndexOf("!actualizacionPendiente || actualizando || accionEnCurso || formularioAbierto()", intentoPendiente, StringComparison.Ordinal) >= 0
+        && limpiaPendiente > intentoPendiente
+        && ejecutaPendiente > limpiaPendiente,
+        "Una actualización pendiente se descarta en lugar de esperar hasta poder ejecutarse.");
+    Verificar(ejecutarRefresco >= 0
+        && vista.Contains("controladorRefresco?.abort()", StringComparison.Ordinal)
+        && vista.IndexOf("versionActual !== versionRefresco", ejecutarRefresco, StringComparison.Ordinal) >= 0
+        && proteccionAntesDeReemplazo >= ejecutarRefresco
+        && Regex.Matches(vista, "versionActual !== versionRefresco").Count >= 2
+        && vista.IndexOf("intentarRefrescoPendiente();",
+            vista.IndexOf("finally", ejecutarRefresco, StringComparison.Ordinal), StringComparison.Ordinal) >= 0,
+        "La cancelación o la versión de refresco no impide aplicar respuestas antiguas.");
+    Verificar(vista.Contains("tablero.querySelector(\"details[open]\")", StringComparison.Ordinal)
+        && vista.Contains("window.setInterval(refrescarTablero, 10000)", StringComparison.Ordinal)
+        && !vista.Contains("mensajeAccion.classList.add(\"d-none\")", StringComparison.Ordinal),
+        "El refresco interrumpe formularios, pierde mensajes o no conserva el intervalo de 10 segundos.");
+
+    return Task.CompletedTask;
 }
 
 static async Task ProductoRechazaCategoriaInvalida()
