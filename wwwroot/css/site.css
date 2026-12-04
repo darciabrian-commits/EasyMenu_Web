@@ -29,3 +29,93 @@ body {
 .form-floating > .form-control-plaintext:focus::placeholder, .form-floating > .form-control:focus::placeholder {
   text-align: start;
 }
+/* Identidad visual EasyMenu */
+:root {
+    --em-primary: #FF7A00;
+    --em-primary-dark: #A94400;
+    --em-background: #FFF7F0;
+    --em-surface: #FFFFFF;
+    --em-text: #222222;
+    --bs-primary: #A94400;
+    --bs-primary-rgb: 169, 68, 0;
+    --bs-link-color: #A94400;
+    --bs-link-hover-color: #823500;
+}
+
+body {
+    background-color: var(--em-background);
+    color: var(--em-text);
+}
+
+body .navbar .navbar-brand {
+    color: var(--em-primary-dark);
+    font-weight: 700;
+    font-size: 1.5rem;
+}
+
+body .navbar {
+    border-bottom: 3px solid var(--em-primary) !important;
+}
+
+body .btn {
+    border-radius: 0.65rem;
+    font-weight: 500;
+}
+
+body .btn-primary {
+    --bs-btn-color: #222222;
+    --bs-btn-bg: #FF7A00;
+    --bs-btn-border-color: #FF7A00;
+    --bs-btn-hover-color: #222222;
+    --bs-btn-hover-bg: #EF7000;
+    --bs-btn-hover-border-color: #EF7000;
+    --bs-btn-active-color: #222222;
+    --bs-btn-active-bg: #E66B00;
+    --bs-btn-active-border-color: #E66B00;
+    --bs-btn-disabled-color: #222222;
+    --bs-btn-disabled-bg: #FFB775;
+    --bs-btn-disabled-border-color: #FFB775;
+}
+
+body .btn-outline-primary {
+    --bs-btn-color: #A94400;
+    --bs-btn-border-color: #A94400;
+    --bs-btn-hover-color: #222222;
+    --bs-btn-hover-bg: #FF7A00;
+    --bs-btn-hover-border-color: #FF7A00;
+}
+
+body .card,
+body .modal-content {
+    background-color: var(--em-surface);
+    border-radius: 0.85rem;
+    box-shadow: 0 3px 12px rgba(0,0,0,.06);
+}
+
+body .form-control,
+body .form-select {
+    border-radius: 0.6rem;
+}
+
+body .form-control:focus,
+body .form-select:focus {
+    border-color: var(--em-primary);
+}
+
+body .btn:focus-visible,
+body .form-control:focus,
+body .form-select:focus,
+body .form-check-input:focus {
+    box-shadow: 0 0 0 0.2rem rgba(255,122,0,.3);
+}
+
+body .form-check-input:checked {
+    background-color: var(--em-primary-dark);
+    border-color: var(--em-primary-dark);
+}
+
+body .table {
+    --bs-table-bg: #FFFFFF;
+    --bs-table-striped-bg: #FFF7F0;
+    --bs-table-hover-bg: #FFF0D9;
+}

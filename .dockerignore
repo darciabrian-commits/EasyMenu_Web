@@ -1,0 +1,17 @@
+.git
+.github
+.vscode
+.devcontainer
+**/bin
+**/obj
+Tests/
+publish/
+**/*.zip
+**/*.bak
+**/*.log
+**/.env
+**/.env.*
+**/*.pfx
+**/*.p12
+**/secrets.json
+**/appsettings.Local.json
